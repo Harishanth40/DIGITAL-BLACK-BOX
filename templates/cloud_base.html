@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DIGITAL BLACK BOX // {{ page_title or 'Cloud Fleet Console' }}</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=JetBrains+Mono:wght@300;400;500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/css/blackbox.css?v=5.0">
+    <link rel="stylesheet" href="/static/css/cloud_dashboard.css?v=5.0">
+    <link rel="stylesheet" href="/static/css/public_site.css?v=5.0">
+</head>
+<body class="forensic-theme cloud-shell-body" data-csrf="{{ csrf_token() }}" data-page="{{ active_nav or 'overview' }}">
+    <div class="grid-background"></div>
+    <div class="scanline-overlay"></div>
+
+    <div class="cloud-shell">
+        <!-- Responsive Sidebar Navigation -->
+        <aside class="cloud-sidebar" id="cloud-sidebar" aria-label="Cloud Console Navigation">
+            <div class="sidebar-brand">
+                <div class="brand-badge">
+                    <span class="pulse-indicator"></span>
+                    <span class="brand-title sidebar-brand-title">BLACK BOX</span>
+                </div>
+                <div class="sidebar-sub">CLOUD FLEET WORKSTATION</div>
+            </div>
+
+            <nav class="sidebar-nav">
+                <div class="sidebar-section-lbl">// OPERATIONS</div>
+                <a href="/cloud" class="sidebar-link {% if active_nav == 'overview' %}active{% endif %}">
+                    <span class="nav-code">01</span>
+                    <span class="nav-label">FLEET OVERVIEW</span>
+                </a>
+                <a href="/cloud/devices" class="sidebar-link {% if active_nav == 'devices' %}active{% endif %}">
+                    <span class="nav-code">02</span>
+                    <span class="nav-label">DEVICES</span>
+                </a>
+                <a href="/cloud/monitoring" class="sidebar-link {% if active_nav == 'monitoring' %}active{% endif %}">
+                    <span class="nav-code">03</span>
+                    <span class="nav-label">LIVE MONITORING</span>
+                </a>
+                <a href="/cloud/incidents" class="sidebar-link {% if active_nav == 'incidents' %}active{% endif %}">
+                    <span class="nav-code">04</span>
+                    <span class="nav-label">INCIDENTS</span>
+                </a>
+
+                <div class="sidebar-section-lbl">// SYSTEM</div>
+                <a href="/cloud/onboarding" class="sidebar-link {% if active_nav == 'onboarding' %}active{% endif %}">
+                    <span class="nav-code">05</span>
+                    <span class="nav-label">DEVICE ONBOARDING</span>
+                </a>
+                <a href="/cloud/settings" class="sidebar-link {% if active_nav == 'settings' %}active{% endif %}">
+                    <span class="nav-code">06</span>
+                    <span class="nav-label">SETTINGS &amp; STORAGE</span>
+                </a>
+                <a href="/cloud/account" class="sidebar-link {% if active_nav == 'account' %}active{% endif %}">
+                    <span class="nav-code">07</span>
+                    <span class="nav-label">ACCOUNT</span>
+                </a>
+            </nav>
+
+            <div class="sidebar-footer">
+                {% if is_public_cloud %}
+                <a href="/download" class="sidebar-local-link">↓ WINDOWS AGENT</a>
+                <a href="/" class="sidebar-local-link">← DIGITAL BLACK BOX HOME</a>
+                {% else %}
+                <a href="/" class="sidebar-local-link">← LOCAL WORKSTATION</a>
+                {% endif %}
+                <div class="sidebar-tz-meta">
+                    <span class="lbl">LOCAL TZ:</span>
+                    <span id="cloud-tz-label">UTC</span>
+                </div>
+            </div>
+        </aside>
+
+        <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+        <!-- Main Workspace -->
+        <div class="cloud-main">
+            <header class="cloud-topbar">
+                <div class="topbar-left">
+                    <button type="button" class="console-btn mobile-menu-btn" id="btn-mobile-menu" aria-label="Toggle navigation">☰</button>
+                    <div class="topbar-title-group">
+                        <span class="topbar-kicker">CLOUD SAAS // MULTI-TENANT RLS</span>
+                        <h1 class="topbar-title">{{ page_title or 'FLEET OVERVIEW' }}</h1>
+                    </div>
+                </div>
+
+                <div class="topbar-right">
+                    <div class="refresh-pill" id="cloud-refresh-pill" title="Automatic cloud refresh every 60 seconds (paused in background tabs)">
+                        <span class="refresh-dot" id="cloud-refresh-dot"></span>
+                        <span id="cloud-refresh-label">AUTO 60s</span>
+                    </div>
+                    <button type="button" class="console-btn" id="btn-cloud-refresh-now">↻ REFRESH</button>
+                    <div class="sys-status-tag topbar-operator" title="Signed-in operator">
+                        <span class="label">OP:</span>
+                        <span class="val online-val">{{ user.email }}</span>
+                    </div>
+                    <form method="POST" action="/auth/logout" style="display:inline;">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button type="submit" class="console-btn">[ LOGOUT ]</button>
+                    </form>
+                </div>
+            </header>
+
+            <!-- Offline / Network Banner -->
+            <div class="cloud-banner offline-banner" id="cloud-offline-banner" style="display:none;" role="alert">
+                <strong>OFFLINE // CONNECTION LOST:</strong> Unable to reach cloud API. Local workstation monitoring remains unaffected.
+                <button type="button" class="console-btn" id="btn-offline-retry">RETRY NOW</button>
+            </div>
+
+            <main class="cloud-content">
+                {% block content %}{% endblock %}
+            </main>
+        </div>
+    </div>
+
+    <!-- Shared Cloud 5-Minute Incident Reconstruction Modal -->
+    <div class="modal-backdrop" id="cloud-incident-modal" style="display:none;">
+        <div class="report-modal-content cloud-incident-modal-box">
+            <div class="report-modal-toolbar">
+                <span class="modal-toolbar-title">⏱ CLOUD 5-MINUTE INCIDENT RECONSTRUCTION</span>
+                <button type="button" class="console-btn" id="btn-close-incident-modal">✕ CLOSE</button>
+            </div>
+            <div class="cloud-incident-modal-body" id="cloud-incident-modal-body">
+                <div class="state-box loading-state">Loading cloud incident snapshot...</div>
+            </div>
+        </div>
+    </div>
+
+    <script src="/static/js/map.js?v=4.2"></script>
+    <script src="/static/js/cloud_charts.js?v=4.2"></script>
+    <script src="/static/js/cloud_core.js?v=4.2"></script>
+    {% block page_scripts %}{% endblock %}
+</body>
+</html>

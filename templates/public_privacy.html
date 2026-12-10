@@ -1,0 +1,99 @@
+{% extends "public_base.html" %}
+{% set page_title = 'Privacy Policy (Draft)' %}
+
+{% block public_content %}
+<section class="pub-section">
+    <div class="pub-container">
+        <div class="pub-section-head">
+            <div class="pub-section-kicker">// LEGAL &amp; DATA GOVERNANCE</div>
+            <h1>Privacy Policy (Draft)</h1>
+            <p>Last updated for Phase 5 preparation. Review and customize with counsel prior to public launch.</p>
+        </div>
+
+        <div class="legal-draft-banner" role="note">
+            <strong>DRAFT DOCUMENT — FOR LEGAL REVIEW BEFORE PUBLIC PUBLICATION:</strong>
+            This privacy policy template accurately describes Digital Black Box's technical telemetry behavior,
+            retention limits, and security controls, but must be reviewed by the operator or qualified legal counsel
+            (including controller contact details and jurisdictional notices) before accepting public customers.
+        </div>
+
+        <article class="legal-doc">
+            <section>
+                <h2>1. Overview &amp; Scope</h2>
+                <p>
+                    Digital Black Box provides flight-recorder system telemetry monitoring and 5-minute pre-incident
+                    reconstruction for authorized workstations. This draft policy explains what account information and
+                    system telemetry are collected, how telemetry is isolated and retained, and what data is strictly
+                    excluded by design.
+                </p>
+            </section>
+
+            <section>
+                <h2>2. Information Collected</h2>
+                <ul>
+                    <li><strong>Account Information:</strong> Email address, optional operator display name, authentication timestamps, and configured retention preferences stored via Supabase Auth and PostgreSQL.</li>
+                    <li><strong>Device Metadata:</strong> Persistent random agent UUID, user-assigned device label, SHA-256 hashed hostname (never raw personal hostname in cloud identity hashes), OS family/release, CPU architecture, and logical CPU count.</li>
+                    <li><strong>System Telemetry Metrics:</strong> Aggregate CPU %, RAM %, primary disk %, network interface byte deltas, and top periodic non-sensitive process summaries (PID, process name, CPU %, RAM %, process state).</li>
+                    <li><strong>Incident Records &amp; 5-Minute Snapshots:</strong> Event timelines and rolling pre-incident telemetry snapshots captured when sustained anomalies, monitored process terminations, or unexpected restarts/interruptions occur.</li>
+                </ul>
+            </section>
+
+            <section>
+                <h2>3. Information Strictly Excluded</h2>
+                <p>The Digital Black Box monitoring agent is architected to never collect or transmit:</p>
+                <ul>
+                    <li>Passwords, API keys, environment variables, browser cookies, or credential vaults.</li>
+                    <li>Keystrokes, mouse movements, clipboard contents, screenshots, audio, or video.</li>
+                    <li>Process command-line arguments, file contents, personal documents, or browsing history.</li>
+                    <li>Simulated/synthetic incident records (explicitly rejected server-side by the cloud ingestion Edge Function).</li>
+                </ul>
+            </section>
+
+            <section>
+                <h2>4. Explicit Consent &amp; Opt-In Synchronization</h2>
+                <p>
+                    Installing the Windows monitoring agent requires explicit operator consent. Cloud synchronization is
+                    disabled by default and only transmits telemetry after an authenticated operator generates a
+                    single-use pairing code and pairs the device.
+                </p>
+            </section>
+
+            <section>
+                <h2>5. Data Retention &amp; Storage Minimization</h2>
+                <ul>
+                    <li><strong>Local Rolling Buffer:</strong> High-resolution 1-second metrics are retained locally in SQLite for 5 minutes (300 seconds) unless frozen inside an incident snapshot.</li>
+                    <li><strong>Cloud Aggregated Telemetry:</strong> Uploaded approximately once per minute and retained for 14 days by default (user-configurable between 1 and 90 days in Settings &amp; Storage).</li>
+                    <li><strong>Cloud Incidents &amp; Snapshots:</strong> Subject to bounded retention (default 90 days and maximum 250 incidents per device) to prevent unbounded storage growth.</li>
+                </ul>
+            </section>
+
+            <section>
+                <h2>6. Multi-Tenant Security &amp; Isolation</h2>
+                <p>
+                    Every exposed customer table enforces PostgreSQL Row Level Security (RLS) scoped strictly to the
+                    authenticated account owner (<code>auth.uid()</code>). Anonymous database access is revoked. Device
+                    ingestion authenticates with per-device revocable credentials stored only as cryptographic hashes
+                    server-side and restricted to user-only file permissions locally.
+                </p>
+            </section>
+
+            <section>
+                <h2>7. Subprocessors &amp; Infrastructure</h2>
+                <p>
+                    Digital Black Box relies on Supabase (authentication, PostgreSQL database, and Edge Functions) and
+                    the operator's configured HTTPS web hosting provider (such as Render) to serve the web console.
+                </p>
+            </section>
+
+            <section>
+                <h2>8. Operator Controls &amp; Deletion</h2>
+                <p>
+                    Operators may rename devices, rotate credentials, permanently revoke compromised devices, trigger
+                    retention purges from Settings &amp; Storage, and cleanly uninstall the local agent with
+                    <code>-PurgeData</code> to remove local SQLite buffers and stored device credentials.
+                </p>
+            </section>
+        </article>
+    </div>
+</section>
+{% endblock %}

@@ -1,0 +1,94 @@
+{% extends "cloud_base.html" %}
+{% block content %}
+<div id="monitoring-error" class="state-box error-state" style="display:none;"></div>
+
+<!-- Controls Bar -->
+<section class="shadow-box monitoring-controls-bar" id="monitoring-root" data-initial-device="{{ selected_device_id }}">
+    <div class="panel-header panel-header-flex">
+        <div class="filter-bar">
+            <label class="forensic-label" for="mon-device-select">TARGET:</label>
+            <select id="mon-device-select" class="console-select">
+                <option value="">ALL FLEET DEVICES</option>
+            </select>
+            <div class="range-btn-group" id="mon-range-buttons">
+                <button type="button" class="console-btn range-btn active" data-range="1h">LAST HOUR</button>
+                <button type="button" class="console-btn range-btn" data-range="24h">24 HOURS</button>
+                <button type="button" class="console-btn range-btn" data-range="7d">7 DAYS</button>
+                <button type="button" class="console-btn range-btn" data-range="retention">RETENTION</button>
+            </div>
+        </div>
+        <div class="filter-bar">
+            <span class="freshness-pill UNAVAILABLE" id="mon-freshness-pill">LOADING</span>
+            <span class="panel-sub-note" id="mon-freshness-meta">Checking cloud batches...</span>
+        </div>
+    </div>
+</section>
+
+<!-- 4 Interactive Telemetry Instrument Charts -->
+<section class="charts-grid-2" style="margin-top: 1.25rem;">
+    <div class="chart-card shadow-box">
+        <div class="chart-card-head">
+            <span>CPU LOAD // AVG &amp; PEAK (%)</span>
+            <span class="chart-stat" id="mon-stat-cpu">--</span>
+        </div>
+        <div class="chart-canvas-wrap"><canvas id="mon-chart-cpu" width="560" height="200"></canvas></div>
+    </div>
+
+    <div class="chart-card shadow-box">
+        <div class="chart-card-head">
+            <span>MEMORY UTILIZATION // AVG &amp; PEAK (%)</span>
+            <span class="chart-stat" id="mon-stat-mem">--</span>
+        </div>
+        <div class="chart-canvas-wrap"><canvas id="mon-chart-mem" width="560" height="200"></canvas></div>
+    </div>
+
+    <div class="chart-card shadow-box">
+        <div class="chart-card-head">
+            <span>DISK CAPACITY // AVG &amp; PEAK (%)</span>
+            <span class="chart-stat" id="mon-stat-disk">--</span>
+        </div>
+        <div class="chart-canvas-wrap"><canvas id="mon-chart-disk" width="560" height="200"></canvas></div>
+    </div>
+
+    <div class="chart-card shadow-box">
+        <div class="chart-card-head">
+            <span>NETWORK THROUGHPUT // TX &amp; RX (KB/s)</span>
+            <span class="chart-stat" id="mon-stat-net">--</span>
+        </div>
+        <div class="chart-canvas-wrap"><canvas id="mon-chart-net" width="560" height="200"></canvas></div>
+    </div>
+</section>
+
+<!-- Paginated Indexed Telemetry Batches Table -->
+<section class="shadow-box" style="margin-top: 1.25rem;">
+    <div class="panel-header panel-header-flex">
+        <span><span class="panel-icon">▤</span> RECORDED TELEMETRY BATCHES (LOCAL TIMEZONE)</span>
+        <div class="pagination-bar" id="mon-pagination-bar">
+            <span class="panel-sub-note" id="mon-page-info">Page 1</span>
+            <button type="button" class="console-btn" id="mon-prev-btn" disabled>◀ PREV</button>
+            <button type="button" class="console-btn" id="mon-next-btn" disabled>NEXT ▶</button>
+        </div>
+    </div>
+    <div class="table-scroll">
+        <table class="proc-table cloud-data-table">
+            <thead>
+                <tr>
+                    <th>WINDOW END (LOCAL)</th>
+                    <th>WINDOW LEN</th>
+                    <th>SAMPLES</th>
+                    <th>CPU AVG / MAX</th>
+                    <th>RAM AVG / MAX</th>
+                    <th>DISK AVG / MAX</th>
+                    <th>NET TX / RX</th>
+                </tr>
+            </thead>
+            <tbody id="mon-batches-tbody">
+                <tr><td colspan="7" class="state-cell">Loading recorded telemetry batches...</td></tr>
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}
+{% block page_scripts %}
+<script src="/static/js/cloud_monitoring.js"></script>
+{% endblock %}

@@ -1,0 +1,15 @@
+# Supabase CLI project configuration for Digital Black Box (Phase 2)
+# Project Name: Digital Black Box (Region: ap-south-1 / Mumbai)
+
+project_id = "digital-black-box"
+
+[functions.device-manage]
+verify_jwt = true
+
+[functions.pair-device]
+# Agents present a single-use pairing code rather than a user JWT.
+verify_jwt = false
+
+[functions.ingest-telemetry]
+# Agents authenticate using revocable X-BlackBox-Device-Key credentials verified via SHA-256 hash.
+verify_jwt = false

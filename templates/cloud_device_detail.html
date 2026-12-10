@@ -1,0 +1,94 @@
+{% extends "cloud_base.html" %}
+{% block content %}
+<div class="breadcrumb-row">
+    <a href="/cloud/devices" class="console-btn nav-link-btn">← BACK TO DEVICES</a>
+    <a href="/cloud/monitoring?device_id={{ device_id }}" class="console-btn nav-link-btn">📈 OPEN IN LIVE MONITORING</a>
+</div>
+
+<div id="detail-error" class="state-box error-state" style="display:none;"></div>
+<div id="detail-action-banner" style="display:none; margin-bottom: 1rem;"></div>
+
+<!-- Device Header Card -->
+<section class="shadow-box" id="device-header-card" data-device-id="{{ device_id }}">
+    <div class="panel-header panel-header-flex">
+        <span><span class="panel-icon">🖥</span> DEVICE PROFILE &amp; LIFECYCLE CONTROLS</span>
+        <div class="badge-cluster" id="detail-status-badges">
+            <span class="freshness-pill UNAVAILABLE">LOADING</span>
+        </div>
+    </div>
+    <div class="cloud-panel-body" id="detail-summary-body">
+        <div class="state-box loading-state">Loading device telemetry and metadata...</div>
+    </div>
+</section>
+
+<!-- Device Telemetry Charts (1h / 24h / 7d / retention) -->
+<section class="shadow-box" style="margin-top: 1.25rem;">
+    <div class="panel-header panel-header-flex">
+        <span><span class="panel-icon">📈</span> DEVICE TELEMETRY</span>
+        <div class="filter-bar">
+            <span class="freshness-pill UNAVAILABLE" id="detail-telemetry-freshness">--</span>
+            <div class="range-btn-group" id="detail-range-buttons">
+                <button type="button" class="console-btn range-btn active" data-range="1h">1H</button>
+                <button type="button" class="console-btn range-btn" data-range="24h">24H</button>
+                <button type="button" class="console-btn range-btn" data-range="7d">7D</button>
+                <button type="button" class="console-btn range-btn" data-range="retention">RETENTION</button>
+            </div>
+        </div>
+    </div>
+    <div class="charts-grid-2" id="detail-charts-wrap">
+        <div class="chart-card">
+            <div class="chart-card-head"><span>CPU UTILIZATION (AVG / PEAK %)</span><span class="chart-stat" id="detail-stat-cpu">--</span></div>
+            <div class="chart-canvas-wrap"><canvas id="detail-chart-cpu" width="520" height="170"></canvas></div>
+        </div>
+        <div class="chart-card">
+            <div class="chart-card-head"><span>MEMORY UTILIZATION (AVG / PEAK %)</span><span class="chart-stat" id="detail-stat-mem">--</span></div>
+            <div class="chart-canvas-wrap"><canvas id="detail-chart-mem" width="520" height="170"></canvas></div>
+        </div>
+        <div class="chart-card">
+            <div class="chart-card-head"><span>DISK CAPACITY (AVG / PEAK %)</span><span class="chart-stat" id="detail-stat-disk">--</span></div>
+            <div class="chart-canvas-wrap"><canvas id="detail-chart-disk" width="520" height="170"></canvas></div>
+        </div>
+        <div class="chart-card">
+            <div class="chart-card-head"><span>NETWORK THROUGHPUT (TX / RX KB/s)</span><span class="chart-stat" id="detail-stat-net">--</span></div>
+            <div class="chart-canvas-wrap"><canvas id="detail-chart-net" width="520" height="170"></canvas></div>
+        </div>
+    </div>
+</section>
+
+<!-- Credentials Audit Table + Device Incidents -->
+<section class="cloud-two-col" style="margin-top: 1.25rem;">
+    <div class="shadow-box">
+        <div class="panel-header">
+            <span class="panel-icon">🔐</span> DEVICE CREDENTIALS (NON-SECRET PREFIXES ONLY)
+        </div>
+        <div class="table-scroll">
+            <table class="proc-table cloud-data-table">
+                <thead>
+                    <tr>
+                        <th>KEY PREFIX</th>
+                        <th>STATUS</th>
+                        <th>LAST USED (LOCAL)</th>
+                        <th>CREATED (LOCAL)</th>
+                    </tr>
+                </thead>
+                <tbody id="detail-credentials-tbody">
+                    <tr><td colspan="4" class="state-cell">Loading credentials...</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="shadow-box">
+        <div class="panel-header panel-header-flex">
+            <span><span class="panel-icon">⚠</span> DEVICE INCIDENTS</span>
+            <a href="/cloud/incidents?device_id={{ device_id }}" class="panel-action-link">FILTER ALL →</a>
+        </div>
+        <div class="cloud-panel-body" id="detail-incidents-list">
+            <div class="state-box loading-state">Loading device incidents...</div>
+        </div>
+    </div>
+</section>
+{% endblock %}
+{% block page_scripts %}
+<script src="/static/js/cloud_device_detail.js"></script>
+{% endblock %}

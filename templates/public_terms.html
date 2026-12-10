@@ -1,0 +1,81 @@
+{% extends "public_base.html" %}
+{% set page_title = 'Terms of Service (Draft)' %}
+
+{% block public_content %}
+<section class="pub-section">
+    <div class="pub-container">
+        <div class="pub-section-head">
+            <div class="pub-section-kicker">// LEGAL &amp; ACCEPTABLE USE</div>
+            <h1>Terms of Service (Draft)</h1>
+            <p>Last updated for Phase 5 preparation. Review and customize with counsel prior to public launch.</p>
+        </div>
+
+        <div class="legal-draft-banner" role="note">
+            <strong>DRAFT TERMS — FOR LEGAL REVIEW BEFORE PUBLIC PUBLICATION:</strong>
+            These draft terms summarize acceptable use, authorized monitoring requirements, and forensic limitations
+            of Digital Black Box. Have qualified legal counsel review governing law, liability caps, and operator
+            entity details before opening public registration.
+        </div>
+
+        <article class="legal-doc">
+            <section>
+                <h2>1. Authorized Monitoring Requirement</h2>
+                <p>
+                    You may install and operate the Digital Black Box monitoring agent exclusively on computers,
+                    workstations, or servers that you own or have explicit written authorization to monitor. Installing
+                    the agent without authorization or informed consent is strictly prohibited.
+                </p>
+            </section>
+
+            <section>
+                <h2>2. Account Security &amp; Credential Stewardship</h2>
+                <ul>
+                    <li>You are responsible for safeguarding your account password, email verification access, and single-use pairing codes.</li>
+                    <li>If a monitored endpoint is lost, decommissioned, or suspected of compromise, you must immediately revoke the device in the Cloud Console. Revoked devices are permanently blocked from ingesting telemetry.</li>
+                    <li>You must not share device credentials across multiple hosts or embed credentials inside redistributable software packages.</li>
+                </ul>
+            </section>
+
+            <section>
+                <h2>3. Forensic Evidence &amp; Analytical Limitations</h2>
+                <p>
+                    Digital Black Box provides deterministic correlation of recorded system metrics and agent events.
+                    Classifications explicitly distinguish between <code>CONFIRMED</code> unexpected restarts,
+                    <code>OBSERVED</code> monitored process terminations, and <code>SUSPECTED</code> anomalies or
+                    telemetry interruptions. Outputs do <strong>not</strong> constitute definitive legal, hardware, or
+                    kernel root-cause proof and should be corroborated with operating system event logs and hardware
+                    diagnostics before making operational decisions.
+                </p>
+            </section>
+
+            <section>
+                <h2>4. Acceptable Use</h2>
+                <p>You agree not to:</p>
+                <ul>
+                    <li>Attempt to bypass authentication, Row Level Security, rate limits, or device revocation controls.</li>
+                    <li>Submit fabricated, simulated, or sensitive credential/PII payloads to production cloud ingestion endpoints.</li>
+                    <li>Use the service for covert surveillance, unauthorized endpoint monitoring, or denial-of-service testing.</li>
+                </ul>
+            </section>
+
+            <section>
+                <h2>5. Service Availability &amp; Free-Tier Constraints</h2>
+                <p>
+                    During free-tier or preview operation, the public web console may experience cold-start delays,
+                    storage caps, or maintenance windows. The local monitoring agent buffers telemetry in its offline
+                    SQLite queue and retries uploads with exponential backoff when connectivity resumes, subject to
+                    configured queue and retention bounds.
+                </p>
+            </section>
+
+            <section>
+                <h2>6. Termination &amp; Data Retention</h2>
+                <p>
+                    You may discontinue use at any time by revoking paired devices and uninstalling the Windows agent.
+                    Telemetry and incident snapshots are pruned according to configured retention limits.
+                </p>
+            </section>
+        </article>
+    </div>
+</section>
+{% endblock %}

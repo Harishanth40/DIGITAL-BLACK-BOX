@@ -1,0 +1,51 @@
+{% extends "cloud_base.html" %}
+{% block content %}
+<div id="account-error" class="state-box error-state" style="display:none;"></div>
+
+<section class="cloud-two-col">
+    <div class="shadow-box">
+        <div class="panel-header">
+            <span class="panel-icon">👤</span> OPERATOR PROFILE
+        </div>
+        <div class="cloud-panel-body">
+            <div class="kv-list" id="account-meta-list">
+                <div class="kv-row"><span class="kv-k">EMAIL:</span><span class="kv-v">{{ user.email }}</span></div>
+                <div class="kv-row"><span class="kv-k">USER UUID:</span><span class="kv-v mono">{{ user.id }}</span></div>
+                <div class="kv-row"><span class="kv-k">EMAIL VERIFIED:</span><span class="kv-v"><span class="origin-pill REAL">{% if user.email_confirmed_at %}VERIFIED{% else %}ACTIVE SESSION{% endif %}</span></span></div>
+                <div class="kv-row"><span class="kv-k">CREATED (LOCAL):</span><span class="kv-v" id="account-created-at">--</span></div>
+            </div>
+
+            <form id="form-account-profile" class="forensic-form" style="margin-top: 1.25rem;">
+                <label class="forensic-label" for="account-display-name">OPERATOR DISPLAY NAME</label>
+                <input class="forensic-input" id="account-display-name" type="text" maxlength="120" value="{{ user.display_name or '' }}" placeholder="Operations Lead">
+                <button type="submit" class="btn-report-gen auth-submit-btn">[ UPDATE DISPLAY NAME ]</button>
+            </form>
+            <div id="account-save-msg" style="margin-top: 0.75rem; display:none;"></div>
+        </div>
+    </div>
+
+    <div class="shadow-box">
+        <div class="panel-header">
+            <span class="panel-icon">🛡</span> SECURITY &amp; SESSION CONTROLS
+        </div>
+        <div class="cloud-panel-body">
+            <div class="diag-card" style="margin-bottom: 1rem;">
+                <h3>MULTI-TENANT ISOLATION</h3>
+                <p>All cloud queries authenticate via your per-user Supabase JWT and are enforced by PostgreSQL Row Level Security (<code>auth.uid()</code>).</p>
+                <p>Device credentials and secret hashes are never sent to the browser.</p>
+            </div>
+
+            <div class="account-actions-stack">
+                <a href="/auth/reset-password" class="console-btn nav-link-btn">🔑 RESET / CHANGE PASSWORD</a>
+                <form method="POST" action="/auth/logout" style="display:inline;">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="btn-investigate" style="margin-top:0; padding:0.5rem 0.9rem;">[ SIGN OUT OF CLOUD SESSION ]</button>
+                </form>
+            </div>
+        </div>
+    </div>
+</section>
+{% endblock %}
+{% block page_scripts %}
+<script src="/static/js/cloud_account.js"></script>
+{% endblock %}

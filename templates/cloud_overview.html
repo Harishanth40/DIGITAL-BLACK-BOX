@@ -1,0 +1,114 @@
+{% extends "cloud_base.html" %}
+{% block content %}
+<div id="overview-error" class="state-box error-state" style="display:none;"></div>
+
+<div id="overview-onboarding-banner" class="onboarding-launch-banner" style="display:none;">
+    <div>
+        <strong style="color: var(--accent-cyan); font-family: var(--font-mono);">🛰 WELCOME TO DIGITAL BLACK BOX // PAIR YOUR FIRST DEVICE</strong>
+        <div style="font-size: 0.86rem; color: var(--text-secondary); margin-top: 0.25rem;">
+            No workstations are registered under your account yet. Follow the 4-step guided onboarding wizard to install and pair the Windows monitoring agent.
+        </div>
+    </div>
+    <div style="display:flex; gap: 0.6rem; flex-wrap: wrap;">
+        <a href="/cloud/onboarding" class="pub-btn pub-btn-primary">[ LAUNCH ONBOARDING WIZARD ]</a>
+        <a href="/download" class="pub-btn pub-btn-cyan">↓ DOWNLOAD AGENT</a>
+    </div>
+</div>
+
+<!-- Fleet Registration vs Connectivity KPIs -->
+<section class="kpi-section">
+    <div class="kpi-section-header">
+        <span class="panel-icon">▲</span> FLEET REGISTRATION &amp; LIVE CONNECTIVITY
+        <span class="kpi-legend">Registration status (ACTIVE / REVOKED) is tracked independently from live connectivity (ONLINE / DEGRADED / OFFLINE).</span>
+    </div>
+    <div class="kpi-grid kpi-grid-5" id="overview-kpis">
+        <div class="kpi-card shadow-box">
+            <div class="kpi-lbl">TOTAL REGISTERED</div>
+            <div class="kpi-val" id="kpi-total-devices">--</div>
+            <div class="kpi-sub" id="kpi-reg-breakdown">Loading...</div>
+        </div>
+        <div class="kpi-card shadow-box kpi-online">
+            <div class="kpi-lbl">ONLINE (FRESH &le;3m)</div>
+            <div class="kpi-val" id="kpi-online-devices">--</div>
+            <div class="kpi-sub">Active telemetry flowing</div>
+        </div>
+        <div class="kpi-card shadow-box kpi-degraded">
+            <div class="kpi-lbl">DEGRADED (3–10m)</div>
+            <div class="kpi-val" id="kpi-degraded-devices">--</div>
+            <div class="kpi-sub">Delayed sync heartbeat</div>
+        </div>
+        <div class="kpi-card shadow-box kpi-offline">
+            <div class="kpi-lbl">OFFLINE (&gt;10m / NEW)</div>
+            <div class="kpi-val" id="kpi-offline-devices">--</div>
+            <div class="kpi-sub" id="kpi-offline-sub">Awaiting telemetry</div>
+        </div>
+        <div class="kpi-card shadow-box kpi-revoked">
+            <div class="kpi-lbl">REVOKED</div>
+            <div class="kpi-val" id="kpi-revoked-devices">--</div>
+            <div class="kpi-sub">Permanently blocked</div>
+        </div>
+    </div>
+</section>
+
+<!-- Fleet-Wide Resource Telemetry & Incident Distribution -->
+<section class="cloud-two-col">
+    <div class="shadow-box">
+        <div class="panel-header panel-header-flex">
+            <span><span class="panel-icon">▤</span> FLEET RESOURCE SUMMARY</span>
+            <span class="freshness-pill UNAVAILABLE" id="overview-fleet-freshness">LOADING</span>
+        </div>
+        <div class="cloud-panel-body" id="overview-fleet-metrics">
+            <div class="state-box loading-state">Loading fleet telemetry summary...</div>
+        </div>
+    </div>
+
+    <div class="shadow-box">
+        <div class="panel-header panel-header-flex">
+            <span><span class="panel-icon">⚠</span> INCIDENT SEVERITY &amp; CLASSIFICATION</span>
+            <a href="/cloud/incidents" class="panel-action-link">VIEW ALL →</a>
+        </div>
+        <div class="cloud-panel-body" id="overview-incident-dist">
+            <div class="state-box loading-state">Loading incident distribution...</div>
+        </div>
+    </div>
+</section>
+
+<!-- Device Health Matrix & Recent Incidents -->
+<section class="cloud-two-col">
+    <div class="shadow-box">
+        <div class="panel-header panel-header-flex">
+            <span><span class="panel-icon">🖥</span> FLEET DEVICE MATRIX</span>
+            <a href="/cloud/devices" class="panel-action-link">MANAGE DEVICES →</a>
+        </div>
+        <div class="table-scroll">
+            <table class="proc-table cloud-data-table">
+                <thead>
+                    <tr>
+                        <th>DEVICE</th>
+                        <th>REGISTRATION</th>
+                        <th>CONNECTIVITY</th>
+                        <th>CPU / RAM</th>
+                        <th>LAST SEEN (LOCAL)</th>
+                    </tr>
+                </thead>
+                <tbody id="overview-devices-tbody">
+                    <tr><td colspan="5" class="state-cell">Loading fleet devices...</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="shadow-box">
+        <div class="panel-header panel-header-flex">
+            <span><span class="panel-icon">⬢</span> RECENT REAL INCIDENTS</span>
+            <span class="panel-sub-note">Simulated incidents excluded</span>
+        </div>
+        <div class="cloud-panel-body" id="overview-recent-incidents">
+            <div class="state-box loading-state">Loading recent cloud incidents...</div>
+        </div>
+    </div>
+</section>
+{% endblock %}
+{% block page_scripts %}
+<script src="/static/js/cloud_overview.js"></script>
+{% endblock %}

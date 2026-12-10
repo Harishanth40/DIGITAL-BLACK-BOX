@@ -30,13 +30,34 @@ venv/
 ENV/
 env/
 
-# SQLite Database
+# SQLite Database, Local Device Data, & Private Telemetry
 *.db
+*.db-wal
+*.db-shm
+*.agent.lock
 *.sqlite3
+data/
+data/device_identity.json
+data/device_credentials.json
+*device_credentials*.json
+monitoring_consent.json
+*.pdf
+CLD-RPT-*.json
+dbb-forensic-report-*.json
+dbb-forensic-report-*.pdf
+forensic_report_*.json
+*.dump
+*.exe
+.pytest_cache/
 
-# Environment variables & secrets
+# Environment variables & secrets (keep .env.example tracked)
 .env
-.env.local
+.env.*
+!.env.example
+
+# Supabase local CLI artifacts
+supabase/.temp/
+supabase/.branches/
 
 # IDE & OS files
 .vscode/

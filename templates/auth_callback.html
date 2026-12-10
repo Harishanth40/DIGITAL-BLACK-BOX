@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DIGITAL BLACK BOX // Verifying Auth Callback</title>
+    <link rel="stylesheet" href="/static/css/blackbox.css?v=5.0">
+</head>
+<body class="forensic-theme" data-csrf="{{ csrf_token() }}">
+    <div class="grid-background"></div>
+    <div class="scanline-overlay"></div>
+    <div class="app-container">
+        <main class="auth-viewport">
+            <div class="auth-card shadow-box">
+                <div class="panel-header">
+                    <span class="panel-icon">🛰</span> VERIFYING AUTHENTICATION TOKEN
+                </div>
+                <div class="auth-card-body">
+                    <p class="auth-helper-text" id="cb-status">Completing secure session handoff...</p>
+                </div>
+            </div>
+        </main>
+    </div>
+    <script src="/static/js/auth_callback.js?v=5.0"></script>
+</body>
+</html>

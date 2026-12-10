@@ -1,0 +1,167 @@
+from dataclasses import dataclass
+import os
+from typing import Dict, Optional
+
+
+def load_dotenv_file(dotenv_path: Optional[str] = None) -> Dict[str, str]:
+    """
+    Loads local .env variables using python-dotenv when installed (falling back to a
+    built-in parser if unavailable). Never overwrites variables already set in os.environ.
+    """
+    if dotenv_path is None:
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        dotenv_path = os.path.join(root, ".env")
+
+    loaded: Dict[str, str] = {}
+    if not os.path.isfile(dotenv_path):
+        return loaded
+
+    try:
+        from dotenv import dotenv_values  # type: ignore
+
+        for key, value in dotenv_values(dotenv_path).items():
+            if key and value is not None and key not in os.environ:
+                os.environ[key] = str(value)
+                loaded[key] = str(value)
+        return loaded
+    except ImportError:
+        pass
+
+    try:
+        with open(dotenv_path, "r", encoding="utf-8") as fh:
+            for raw_line in fh:
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                key = key.strip()
+                value = value.strip()
+                if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+                    value = value[1:-1]
+                if key and key not in os.environ:
+                    os.environ[key] = value
+                    loaded[key] = value
+    except OSError:
+        return loaded
+    return loaded
+
+
+def _is_truthy(value: Optional[str]) -> bool:
+    return (value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+@dataclass
+class CloudConfig:
+    """
+    Phase 2-5 cloud & runtime configuration.
+    Strictly uses SUPABASE_URL + SUPABASE_PUBLISHABLE_KEY only.
+    Never loads or exposes service-role keys to Flask or the monitoring agent.
+    """
+
+    supabase_url: str = ""
+    supabase_publishable_key: str = ""
+    app_base_url: str = "http://127.0.0.1:5000"
+    cloud_sync_enabled: bool = False
+    ingest_url_override: str = ""
+    retention_days: int = 14
+    request_timeout_seconds: float = 15.0
+    app_mode: str = "local"
+    force_https: Optional[bool] = None
+    trust_proxy_count: Optional[int] = None
+    rate_limit_enabled: bool = True
+
+    def __post_init__(self) -> None:
+        self.supabase_url = (self.supabase_url or "").strip().rstrip("/")
+        self.supabase_publishable_key = (self.supabase_publishable_key or "").strip()
+        self.app_base_url = (self.app_base_url or "http://127.0.0.1:5000").strip().rstrip("/")
+        self.ingest_url_override = (self.ingest_url_override or "").strip().rstrip("/")
+        self.retention_days = max(1, min(90, int(self.retention_days or 14)))
+        self.request_timeout_seconds = max(2.0, float(self.request_timeout_seconds or 15.0))
+        normalized_mode = (self.app_mode or "local").strip().lower()
+        if normalized_mode in ("cloud_public", "public", "production", "cloud"):
+            self.app_mode = "cloud_public"
+        else:
+            self.app_mode = "local"
+        if self.force_https is None:
+            self.force_https = self.is_public_cloud and self.app_base_url.startswith("https://")
+        else:
+            self.force_https = bool(self.force_https)
+        if self.trust_proxy_count is None:
+            self.trust_proxy_count = 1 if self.is_public_cloud else 0
+        else:
+            self.trust_proxy_count = max(0, min(5, int(self.trust_proxy_count)))
+        self.rate_limit_enabled = bool(self.rate_limit_enabled)
+
+    @property
+    def is_public_cloud(self) -> bool:
+        return self.app_mode == "cloud_public"
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(
+            self.supabase_url
+            and self.supabase_publishable_key
+            and self.supabase_url.startswith(("https://", "http://"))
+            and "supabase.com/dashboard/" not in self.supabase_url
+            and "YOUR_PROJECT_REF" not in self.supabase_url
+            and "YOUR_SUPABASE_" not in self.supabase_publishable_key
+        )
+
+    @property
+    def ingest_endpoint(self) -> str:
+        if self.ingest_url_override:
+            return self.ingest_url_override
+        if not self.supabase_url:
+            return ""
+        return f"{self.supabase_url}/functions/v1/ingest-telemetry"
+
+    @property
+    def pair_endpoint(self) -> str:
+        if not self.supabase_url:
+            return ""
+        return f"{self.supabase_url}/functions/v1/pair-device"
+
+    @property
+    def device_manage_endpoint(self) -> str:
+        if not self.supabase_url:
+            return ""
+        return f"{self.supabase_url}/functions/v1/device-manage"
+
+    @classmethod
+    def from_env(
+        cls,
+        load_dotenv: bool = True,
+        app_mode_override: Optional[str] = None,
+    ) -> "CloudConfig":
+        if load_dotenv:
+            load_dotenv_file()
+        env = os.environ
+        try:
+            retention = int(env.get("BLACKBOX_CLOUD_RETENTION_DAYS", "14") or "14")
+        except ValueError:
+            retention = 14
+        mode_raw = app_mode_override if app_mode_override is not None else env.get("APP_MODE", "local")
+        force_https_raw = env.get("FORCE_HTTPS")
+        force_https_val: Optional[bool] = (
+            _is_truthy(force_https_raw) if (force_https_raw is not None and force_https_raw.strip() != "") else None
+        )
+        trust_proxy_raw = env.get("TRUST_PROXY_COUNT")
+        trust_proxy_val: Optional[int] = None
+        if trust_proxy_raw is not None and trust_proxy_raw.strip() != "":
+            try:
+                trust_proxy_val = int(trust_proxy_raw.strip())
+            except ValueError:
+                trust_proxy_val = 0
+        rate_limit_raw = env.get("APP_RATE_LIMIT_ENABLED", "1")
+        return cls(
+            supabase_url=env.get("SUPABASE_URL", ""),
+            supabase_publishable_key=env.get("SUPABASE_PUBLISHABLE_KEY", ""),
+            app_base_url=env.get("APP_BASE_URL", "http://127.0.0.1:5000"),
+            cloud_sync_enabled=_is_truthy(env.get("BLACKBOX_CLOUD_SYNC_ENABLED", "0")),
+            ingest_url_override=env.get("BLACKBOX_CLOUD_INGEST_URL", ""),
+            retention_days=retention,
+            app_mode=mode_raw or "local",
+            force_https=force_https_val,
+            trust_proxy_count=trust_proxy_val,
+            rate_limit_enabled=_is_truthy(rate_limit_raw),
+        )

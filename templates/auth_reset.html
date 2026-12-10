@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DIGITAL BLACK BOX // Password Reset</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=JetBrains+Mono:wght@300;400;500;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/css/blackbox.css">
+</head>
+<body class="forensic-theme">
+    <div class="grid-background"></div>
+    <div class="scanline-overlay"></div>
+
+    <div class="app-container">
+        <header class="console-header">
+            <div class="header-brand">
+                <div class="brand-badge">
+                    <span class="pulse-indicator"></span>
+                    <span class="brand-title">DIGITAL BLACK BOX</span>
+                </div>
+            </div>
+            <div class="header-actions">
+                <a class="console-btn nav-link-btn" href="/auth/login">← BACK TO SIGN IN</a>
+            </div>
+        </header>
+
+        <main class="auth-viewport">
+            <div class="auth-card shadow-box">
+                <div class="panel-header">
+                    <span class="panel-icon">🔑</span>
+                    {% if mode == 'update' %}SET NEW OPERATOR PASSWORD{% else %}PASSWORD RECOVERY{% endif %}
+                </div>
+                <div class="auth-card-body">
+                    {% if error %}
+                    <div class="forensic-alert error">{{ error }}</div>
+                    {% endif %}
+                    {% if info %}
+                    <div class="forensic-alert info">{{ info }}</div>
+                    {% endif %}
+
+                    {% if mode == 'update' %}
+                    <form method="POST" action="/auth/reset-password" class="forensic-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <input type="hidden" name="mode" value="update">
+
+                        <label class="forensic-label" for="password">NEW PASSWORD (MIN 8 CHARS)</label>
+                        <input class="forensic-input" id="password" name="password" type="password" required minlength="8" autocomplete="new-password">
+
+                        <label class="forensic-label" for="confirm_password">CONFIRM NEW PASSWORD</label>
+                        <input class="forensic-input" id="confirm_password" name="confirm_password" type="password" required minlength="8" autocomplete="new-password">
+
+                        <button type="submit" class="btn-report-gen auth-submit-btn">
+                            [ UPDATE PASSWORD ]
+                        </button>
+                    </form>
+                    {% else %}
+                    <p class="auth-helper-text">
+                        Enter your registered operator email to receive a Supabase password recovery link.
+                    </p>
+                    <form method="POST" action="/auth/reset-password" class="forensic-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <input type="hidden" name="mode" value="request">
+
+                        <label class="forensic-label" for="email">ACCOUNT EMAIL</label>
+                        <input class="forensic-input" id="email" name="email" type="email" value="{{ email or '' }}" required placeholder="investigator@example.com">
+
+                        <button type="submit" class="btn-report-gen auth-submit-btn">
+                            [ SEND RECOVERY LINK ]
+                        </button>
+                    </form>
+                    {% endif %}
+
+                    <div class="auth-footer-links">
+                        <a href="/auth/login">Return to Sign In</a>
+                        {% if is_public_cloud %}
+                        <a href="/">Home</a>
+                        {% else %}
+                        <a href="/">Local Workstation</a>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+        </main>
+    </div>
+</body>
+</html>

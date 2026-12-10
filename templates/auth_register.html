@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DIGITAL BLACK BOX // Register Operator Account</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=JetBrains+Mono:wght@300;400;500;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/css/blackbox.css">
+</head>
+<body class="forensic-theme">
+    <div class="grid-background"></div>
+    <div class="scanline-overlay"></div>
+
+    <div class="app-container">
+        <header class="console-header">
+            <div class="header-brand">
+                <div class="brand-badge">
+                    <span class="pulse-indicator"></span>
+                    <span class="brand-title">DIGITAL BLACK BOX</span>
+                </div>
+                <div class="sys-status-tag">
+                    <span class="label">ENROLLMENT:</span>
+                    <span class="val online-val">MULTI-TENANT RLS</span>
+                </div>
+            </div>
+            <div class="header-actions">
+                {% if is_public_cloud %}
+                <a class="console-btn nav-link-btn" href="/download">WINDOWS AGENT</a>
+                <a class="console-btn nav-link-btn" href="/">← HOME</a>
+                {% else %}
+                <a class="console-btn nav-link-btn" href="/">← LOCAL WORKSTATION</a>
+                {% endif %}
+            </div>
+        </header>
+
+        <main class="auth-viewport">
+            <div class="auth-card shadow-box">
+                <div class="panel-header">
+                    <span class="panel-icon">🛰</span> REGISTER NEW OPERATOR ACCOUNT
+                </div>
+                <div class="auth-card-body">
+                    {% if not cloud_configured %}
+                    <div class="forensic-alert warn">
+                        <strong>CLOUD NOT CONFIGURED:</strong> Configure <code>SUPABASE_URL</code> and <code>SUPABASE_PUBLISHABLE_KEY</code> in <code>.env</code>.
+                    </div>
+                    {% endif %}
+
+                    {% if error %}
+                    <div class="forensic-alert error">{{ error }}</div>
+                    {% endif %}
+
+                    {% if info %}
+                    <div class="forensic-alert info">{{ info }}</div>
+                    {% endif %}
+
+                    <form method="POST" action="/auth/register" class="forensic-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+                        <label class="forensic-label" for="display_name">OPERATOR DISPLAY NAME</label>
+                        <input class="forensic-input" id="display_name" name="display_name" type="text" value="{{ display_name or '' }}" maxlength="120" placeholder="Ops Lead">
+
+                        <label class="forensic-label" for="email">EMAIL ADDRESS</label>
+                        <input class="forensic-input" id="email" name="email" type="email" value="{{ email or '' }}" required autocomplete="email" placeholder="investigator@example.com">
+
+                        <label class="forensic-label" for="password">PASSWORD (MIN 8 CHARS)</label>
+                        <input class="forensic-input" id="password" name="password" type="password" required minlength="8" autocomplete="new-password">
+
+                        <label class="forensic-label" for="confirm_password">CONFIRM PASSWORD</label>
+                        <input class="forensic-input" id="confirm_password" name="confirm_password" type="password" required minlength="8" autocomplete="new-password">
+
+                        <button type="submit" class="btn-report-gen auth-submit-btn">
+                            [ CREATE ACCOUNT &amp; SEND VERIFICATION ]
+                        </button>
+                    </form>
+
+                    <div class="auth-footer-links">
+                        <a href="/auth/login">Already registered? Sign In</a>
+                        <a href="/auth/verify">Email Verification Help</a>
+                        <a href="/privacy">Privacy (Draft)</a>
+                        <a href="/terms">Terms (Draft)</a>
+                    </div>
+                </div>
+            </div>
+        </main>
+    </div>
+</body>
+</html>

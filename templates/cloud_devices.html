@@ -1,0 +1,72 @@
+{% extends "cloud_base.html" %}
+{% block content %}
+<div id="devices-error" class="state-box error-state" style="display:none;"></div>
+
+<!-- Pair New Device Collapsible Drawer -->
+<section class="shadow-box" style="margin-bottom: 1.25rem;">
+    <div class="panel-header panel-header-flex">
+        <span><span class="panel-icon">🔑</span> DEVICE ENROLLMENT // SINGLE-USE PAIRING CODE</span>
+        <button type="button" class="btn-report-gen compact-btn" id="btn-toggle-pair-form">+ REGISTER NEW DEVICE</button>
+    </div>
+    <div class="cloud-panel-body" id="pair-form-panel" style="display:none;">
+        <p class="auth-helper-text" style="margin-bottom: 0.75rem;">
+            Generate a 10-minute single-use pairing code. Run the resulting CLI command on the target workstation to obtain a unique revocable credential (stored locally, never committed to Git).
+        </p>
+        <form id="form-new-device-pair" class="forensic-inline-form">
+            <input class="forensic-input" id="new-pair-label" type="text" value="Workstation" maxlength="120" required placeholder="Friendly device label (e.g. Lab-Win11)">
+            <select class="console-select" id="new-pair-ttl">
+                <option value="5">Expires in 5m</option>
+                <option value="10" selected>Expires in 10m</option>
+                <option value="15">Expires in 15m</option>
+                <option value="30">Expires in 30m</option>
+            </select>
+            <button type="submit" class="btn-report-gen compact-btn">[ GENERATE PAIRING CODE ]</button>
+        </form>
+        <div id="devices-pair-output" style="display:none; margin-top: 0.85rem;"></div>
+    </div>
+</section>
+
+<!-- Search & Filter Toolbar -->
+<section class="shadow-box">
+    <div class="panel-header panel-header-flex">
+        <span><span class="panel-icon">🖥</span> REGISTERED FLEET DEVICES</span>
+        <div class="filter-bar">
+            <input type="search" id="devices-search" class="forensic-input filter-search" placeholder="Search label, agent ID, OS...">
+            <select id="devices-filter-reg" class="console-select">
+                <option value="ALL">REG: ALL</option>
+                <option value="ACTIVE">REG: ACTIVE</option>
+                <option value="REVOKED">REG: REVOKED</option>
+            </select>
+            <select id="devices-filter-conn" class="console-select">
+                <option value="ALL">CONN: ALL</option>
+                <option value="ONLINE">CONN: ONLINE</option>
+                <option value="DEGRADED">CONN: DEGRADED</option>
+                <option value="OFFLINE">CONN: OFFLINE / NEW</option>
+                <option value="REVOKED">CONN: REVOKED</option>
+            </select>
+        </div>
+    </div>
+
+    <div class="table-scroll">
+        <table class="proc-table cloud-data-table">
+            <thead>
+                <tr>
+                    <th>DEVICE LABEL &amp; AGENT ID</th>
+                    <th>PLATFORM</th>
+                    <th>REGISTRATION</th>
+                    <th>CONNECTIVITY</th>
+                    <th>LATEST TELEMETRY</th>
+                    <th>LAST SEEN (LOCAL)</th>
+                    <th>ACTIONS</th>
+                </tr>
+            </thead>
+            <tbody id="devices-table-body">
+                <tr><td colspan="7" class="state-cell">Loading fleet devices...</td></tr>
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}
+{% block page_scripts %}
+<script src="/static/js/cloud_devices.js"></script>
+{% endblock %}

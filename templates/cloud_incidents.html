@@ -1,0 +1,86 @@
+{% extends "cloud_base.html" %}
+{% block content %}
+<div id="incidents-error" class="state-box error-state" style="display:none;"></div>
+
+<section class="shadow-box" id="incidents-root" data-initial-device="{{ selected_device_id }}">
+    <div class="panel-header panel-header-flex">
+        <span><span class="panel-icon">⚠</span> CLOUD INCIDENTS LOGBOOK (REAL TELEMETRY ONLY)</span>
+        <div class="range-btn-group" id="inc-date-presets">
+            <button type="button" class="console-btn range-btn active" data-preset="all">ALL TIME</button>
+            <button type="button" class="console-btn range-btn" data-preset="24h">24H</button>
+            <button type="button" class="console-btn range-btn" data-preset="7d">7D</button>
+            <button type="button" class="console-btn range-btn" data-preset="30d">30D</button>
+        </div>
+    </div>
+
+    <div class="inc-filter-toolbar">
+        <input type="search" id="inc-search-input" class="forensic-input filter-search"
+               placeholder="Search ID, title, summary, type..." maxlength="100" aria-label="Search cloud incidents">
+
+        <select id="inc-device-filter" class="console-select" aria-label="Filter by device">
+            <option value="">ALL DEVICES</option>
+        </select>
+
+        <select id="inc-severity-filter" class="console-select" aria-label="Filter by severity">
+            <option value="ALL">SEV: ALL</option>
+            <option value="CRITICAL">CRITICAL</option>
+            <option value="WARN">WARN</option>
+            <option value="INFO">INFO</option>
+        </select>
+
+        <select id="inc-ver-filter" class="console-select" aria-label="Filter by verification tier">
+            <option value="ALL">TIER: ALL</option>
+            <option value="CONFIRMED">CONFIRMED FAILURE</option>
+            <option value="OBSERVED">OBSERVED EXIT</option>
+            <option value="SUSPECTED">SUSPECTED ANOMALY</option>
+        </select>
+
+        <select id="inc-cls-filter" class="console-select" aria-label="Filter by classification">
+            <option value="ALL">CLASS: ALL</option>
+            <option value="CONFIRMED_UNEXPECTED_FAILURE">UNEXPECTED REBOOT</option>
+            <option value="OBSERVED_PROCESS_TERMINATION">PROCESS TERMINATION</option>
+            <option value="RESOURCE_ANOMALY">RESOURCE ANOMALY</option>
+            <option value="SUSPECTED_INTERRUPTION">SUSPECTED INTERRUPTION</option>
+        </select>
+
+        <div class="inc-date-inputs">
+            <label class="inc-date-lbl" for="inc-date-from">FROM</label>
+            <input type="date" id="inc-date-from" class="forensic-input inc-date-field">
+            <label class="inc-date-lbl" for="inc-date-to">TO</label>
+            <input type="date" id="inc-date-to" class="forensic-input inc-date-field">
+        </div>
+
+        <button type="button" class="console-btn" id="inc-clear-filters">CLEAR</button>
+    </div>
+
+    <div class="table-scroll">
+        <table class="proc-table cloud-data-table">
+            <thead>
+                <tr>
+                    <th>INCIDENT ID</th>
+                    <th>DEVICE</th>
+                    <th>OCCURRED (LOCAL)</th>
+                    <th>SEVERITY</th>
+                    <th>CLASSIFICATION</th>
+                    <th>SUMMARY</th>
+                    <th>INVESTIGATION</th>
+                </tr>
+            </thead>
+            <tbody id="cloud-incidents-tbody">
+                <tr><td colspan="7" class="state-cell">Loading cloud incidents...</td></tr>
+            </tbody>
+        </table>
+    </div>
+
+    <div class="panel-footer pagination-bar">
+        <span class="panel-sub-note" id="inc-page-info">Page 1</span>
+        <div class="filter-bar">
+            <button type="button" class="console-btn" id="inc-prev-btn" disabled>◀ PREV</button>
+            <button type="button" class="console-btn" id="inc-next-btn" disabled>NEXT ▶</button>
+        </div>
+    </div>
+</section>
+{% endblock %}
+{% block page_scripts %}
+<script src="/static/js/cloud_incidents.js"></script>
+{% endblock %}

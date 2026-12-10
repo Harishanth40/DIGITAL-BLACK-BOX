@@ -1,0 +1,39 @@
+# Digital Black Box — Render Free-Tier Blueprint (Phase 5 Public Cloud Mode)
+# Deploy via Render Dashboard -> Blueprints (do NOT hardcode secrets here).
+# Preserves the existing Supabase Mumbai project and deployed Edge Functions.
+
+services:
+  - type: web
+    name: digital-black-box-cloud
+    runtime: python
+    plan: free
+    region: singapore
+    autoDeploy: false
+    buildCommand: pip install --no-cache-dir -r requirements.txt
+    startCommand: gunicorn wsgi:application --workers 2 --threads 4 --timeout 60 --access-logfile - --error-logfile - --bind 0.0.0.0:$PORT
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: APP_MODE
+        value: "cloud_public"
+      - key: FORCE_HTTPS
+        value: "1"
+      - key: TRUST_PROXY_COUNT
+        value: "1"
+      - key: APP_RATE_LIMIT_ENABLED
+        value: "1"
+      - key: FLASK_DEBUG
+        value: "0"
+      - key: BLACKBOX_CLOUD_SYNC_ENABLED
+        value: "0"
+      - key: BLACKBOX_CLOUD_RETENTION_DAYS
+        value: "14"
+      - key: FLASK_SECRET_KEY
+        generateValue: true
+      - key: APP_BASE_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false

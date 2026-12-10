@@ -1,0 +1,250 @@
+{% extends "cloud_base.html" %}
+{% block content %}
+<div id="inv-root" data-incident-id="{{ incident_id }}">
+    <!-- Top Navigation & Forensic Export Toolbar -->
+    <div class="inv-top-bar">
+        <div class="breadcrumb-row">
+            <a href="/cloud/incidents" class="console-btn nav-link-btn">← INCIDENTS LOGBOOK</a>
+            <a href="#" id="inv-device-link" class="console-btn nav-link-btn" style="display:none;">DEVICE DETAIL →</a>
+        </div>
+        <div class="filter-bar">
+            <a href="#" id="inv-export-json" class="console-btn nav-link-btn disabled-link" aria-disabled="true">⬇ EXPORT JSON</a>
+            <a href="#" id="inv-export-pdf" class="btn-primary-forensic compact-btn nav-link-btn disabled-link" aria-disabled="true">⬇ EXPORT PDF REPORT</a>
+        </div>
+    </div>
+
+    <!-- Loading, Not-Found, & Error States -->
+    <div id="inv-loading-state" class="state-box loading-state">
+        Retrieving cloud incident snapshot, recorded 5-minute telemetry, timeline events, and host metadata...
+    </div>
+    <div id="inv-error-state" class="state-box error-state" style="display:none;"></div>
+    <div id="inv-not-found-state" class="state-box empty-state" style="display:none;">
+        Incident record unavailable or inaccessible under your account permissions.
+        <div style="margin-top:0.75rem;">
+            <a href="/cloud/incidents" class="console-btn nav-link-btn">RETURN TO INCIDENTS LOGBOOK</a>
+        </div>
+    </div>
+
+    <!-- Main Investigation Workspace -->
+    <div id="inv-workspace" style="display:none; flex-direction:column; gap:1.25rem;">
+
+        <!-- 1. Incident Classification & Device Metadata Header -->
+        <section class="shadow-box inv-header-card">
+            <div class="panel-header panel-header-flex">
+                <div class="badge-cluster" id="inv-header-badges"></div>
+                <span class="panel-sub-note" id="inv-header-origin">REAL CLOUD TELEMETRY · RLS VERIFIED</span>
+            </div>
+            <div class="inv-header-body">
+                <h2 class="inv-title" id="inv-title">--</h2>
+                <p class="inv-summary" id="inv-summary">--</p>
+                <div class="inv-meta-strip" id="inv-meta-strip"></div>
+            </div>
+        </section>
+
+        <!-- Incomplete Recording / Missing Window Alert (Shown only when gaps exist) -->
+        <section class="forensic-alert error inv-missing-banner" id="inv-missing-banner" style="display:none;"></section>
+
+        <!-- 2. Five-Minute Cloud Time Machine Control Deck -->
+        <section class="shadow-box tm-deck">
+            <div class="panel-header panel-header-flex">
+                <span><span class="panel-icon">⏱</span> CLOUD FIVE-MINUTE TIME MACHINE PLAYBACK</span>
+                <span class="panel-sub-note" id="inv-coverage-summary">--</span>
+            </div>
+
+            <div class="tm-deck-body">
+                <!-- Transport & Speed Bar -->
+                <div class="tm-controls-row">
+                    <div class="tm-transport-group">
+                        <button type="button" class="console-btn" id="tm-btn-start" title="Jump to window start">⏮ START</button>
+                        <button type="button" class="console-btn" id="tm-btn-back-10" title="Step back 10s">⏪ -10s</button>
+                        <button type="button" class="console-btn" id="tm-btn-back-1" title="Step back 1s">◀ -1s</button>
+                        <button type="button" class="btn-primary-forensic compact-btn" id="tm-btn-play">▶ PLAY</button>
+                        <button type="button" class="console-btn" id="tm-btn-fwd-1" title="Step forward 1s">+1s ▶</button>
+                        <button type="button" class="console-btn" id="tm-btn-fwd-10" title="Step forward 10s">+10s ⏩</button>
+                        <button type="button" class="console-btn" id="tm-btn-end" title="Jump to T-0s anchor">T-0s ⏭</button>
+                    </div>
+
+                    <div class="tm-speed-group" id="tm-speed-buttons" aria-label="Playback speed">
+                        <span class="tm-speed-lbl">SPEED:</span>
+                        <button type="button" class="console-btn range-btn" data-speed="0.5">0.5x</button>
+                        <button type="button" class="console-btn range-btn active" data-speed="1">1x</button>
+                        <button type="button" class="console-btn range-btn" data-speed="2">2x</button>
+                        <button type="button" class="console-btn range-btn" data-speed="5">5x</button>
+                        <button type="button" class="console-btn range-btn" data-speed="10">10x</button>
+                    </div>
+                </div>
+
+                <!-- Coverage Visualization Track + Scrubber -->
+                <div class="tm-scrubber-shell">
+                    <div class="tm-coverage-track" id="tm-coverage-track" title="Cyan = recorded telemetry · Crimson = missing window (never fabricated) · Ticks = timeline events"></div>
+                    <input type="range" id="inv-tm-slider" class="tm-range-input" min="-300" max="0" value="0" step="1" aria-label="Time Machine offset scrubber">
+                    <div class="tm-axis-labels" id="tm-axis-labels">
+                        <span>T-300s</span>
+                        <span>T-225s</span>
+                        <span>T-150s</span>
+                        <span>T-75s</span>
+                        <span>T-0s (INCIDENT)</span>
+                    </div>
+                </div>
+
+                <!-- Scrub Offset Telemetry HUD -->
+                <div class="tm-hud-grid">
+                    <div class="tm-hud-cell">
+                        <span class="lbl">OFFSET</span>
+                        <span class="val accent-amber" id="hud-offset">T-0s</span>
+                    </div>
+                    <div class="tm-hud-cell">
+                        <span class="lbl">SAMPLE STATUS</span>
+                        <span class="val" id="hud-sample-status">--</span>
+                    </div>
+                    <div class="tm-hud-cell">
+                        <span class="lbl">CLOCK (LOCAL / UTC)</span>
+                        <span class="val" id="hud-clock">--</span>
+                    </div>
+                    <div class="tm-hud-cell">
+                        <span class="lbl">CPU</span>
+                        <span class="val accent-cyan" id="hud-cpu">--</span>
+                    </div>
+                    <div class="tm-hud-cell">
+                        <span class="lbl">MEMORY</span>
+                        <span class="val accent-green" id="hud-mem">--</span>
+                    </div>
+                    <div class="tm-hud-cell">
+                        <span class="lbl">DISK</span>
+                        <span class="val" id="hud-disk">--</span>
+                    </div>
+                    <div class="tm-hud-cell">
+                        <span class="lbl">NETWORK (TX / RX)</span>
+                        <span class="val" id="hud-net">--</span>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 3. Synchronized Historical 5-Minute Telemetry Graphs -->
+        <section class="charts-grid-2">
+            <div class="chart-card shadow-box">
+                <div class="chart-card-head">
+                    <span>CPU UTILIZATION (5-MIN WINDOW)</span>
+                    <span class="chart-stat" id="inv-stat-cpu">--</span>
+                </div>
+                <div class="chart-canvas-wrap">
+                    <canvas id="inv-chart-cpu"></canvas>
+                </div>
+            </div>
+            <div class="chart-card shadow-box">
+                <div class="chart-card-head">
+                    <span>MEMORY UTILIZATION (5-MIN WINDOW)</span>
+                    <span class="chart-stat" id="inv-stat-mem">--</span>
+                </div>
+                <div class="chart-canvas-wrap">
+                    <canvas id="inv-chart-mem"></canvas>
+                </div>
+            </div>
+            <div class="chart-card shadow-box">
+                <div class="chart-card-head">
+                    <span>DISK UTILIZATION (5-MIN WINDOW)</span>
+                    <span class="chart-stat" id="inv-stat-disk">--</span>
+                </div>
+                <div class="chart-canvas-wrap">
+                    <canvas id="inv-chart-disk"></canvas>
+                </div>
+            </div>
+            <div class="chart-card shadow-box">
+                <div class="chart-card-head">
+                    <span>NETWORK THROUGHPUT (TX / RX KB/s)</span>
+                    <span class="chart-stat" id="inv-stat-net">--</span>
+                </div>
+                <div class="chart-canvas-wrap">
+                    <canvas id="inv-chart-net"></canvas>
+                </div>
+            </div>
+        </section>
+
+        <!-- 4. Investigation Workbench: Deterministic Analysis + Timeline + Processes + Relationship Map -->
+        <div class="cloud-two-col">
+            <!-- Left Column: Deterministic Analysis & Event Timeline -->
+            <div style="display:flex; flex-direction:column; gap:1.25rem;">
+                <section class="shadow-box">
+                    <div class="panel-header panel-header-flex">
+                        <span><span class="panel-icon">◈</span> DETERMINISTIC FORENSIC ANALYSIS</span>
+                        <span class="panel-sub-note">EVIDENCE-BOUND · NON-CAUSAL</span>
+                    </div>
+                    <div class="inv-analysis-body" id="inv-analysis-body"></div>
+                </section>
+
+                <section class="shadow-box">
+                    <div class="panel-header panel-header-flex">
+                        <span><span class="panel-icon">⬡</span> CHRONOLOGICAL EVENT TIMELINE</span>
+                        <span class="panel-sub-note" id="inv-timeline-count">0 events · Click event to scrub</span>
+                    </div>
+                    <div class="inv-timeline-list" id="inv-timeline-list"></div>
+                </section>
+            </div>
+
+            <!-- Right Column: Process Snapshots & Interactive Relationship Map -->
+            <div style="display:flex; flex-direction:column; gap:1.25rem;">
+                <section class="shadow-box">
+                    <div class="panel-header panel-header-flex">
+                        <span><span class="panel-icon">🔍</span> PROCESS METRICS AT SCRUB OFFSET</span>
+                        <span class="panel-sub-note" id="inv-proc-offset-lbl">T-0s</span>
+                    </div>
+                    <div class="table-scroll">
+                        <table class="proc-table cloud-data-table">
+                            <thead>
+                                <tr>
+                                    <th>PID</th>
+                                    <th>PROCESS</th>
+                                    <th>CPU %</th>
+                                    <th>MEM %</th>
+                                    <th>STATUS</th>
+                                </tr>
+                            </thead>
+                            <tbody id="inv-procs-tbody">
+                                <tr><td colspan="5" class="state-cell">Loading process telemetry...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="panel-footer" id="inv-top-procs-footer" style="flex-direction:column; align-items:stretch; gap:0.45rem;"></div>
+                </section>
+
+                <section class="shadow-box">
+                    <div class="panel-header panel-header-flex">
+                        <span><span class="panel-icon">🕸</span> INTERACTIVE EVENT RELATIONSHIP MAP</span>
+                        <div class="filter-bar">
+                            <button type="button" class="console-btn" id="map-zoom-out" title="Zoom out">−</button>
+                            <button type="button" class="console-btn" id="map-zoom-reset" title="Reset zoom">100%</button>
+                            <button type="button" class="console-btn" id="map-zoom-in" title="Zoom in">+</button>
+                        </div>
+                    </div>
+                    <div class="map-disclaimer">
+                        <span class="warn-badge">FORENSIC NOTICE:</span>
+                        <span id="inv-map-disclaimer">Events observed near failure window. Does not establish definitive root cause.</span>
+                    </div>
+                    <div class="inv-map-filter-row" id="inv-map-filters">
+                        <button type="button" class="console-btn range-btn active" data-cat="ALL">ALL NODES</button>
+                        <button type="button" class="console-btn range-btn" data-cat="RESOURCE">RESOURCE</button>
+                        <button type="button" class="console-btn range-btn" data-cat="APPLICATION">APPLICATION</button>
+                        <button type="button" class="console-btn range-btn" data-cat="SYS.FAILURE">SYS.FAILURE</button>
+                        <button type="button" class="console-btn range-btn" data-cat="TELEMETRY">TELEMETRY</button>
+                    </div>
+                    <div class="inv-svg-stage" id="inv-relationship-map"></div>
+                    <div class="inv-node-inspector" id="inv-node-inspector">
+                        <span class="mono-sub">Click any graph node to inspect evidence tier, recorded details, and jump the Time Machine.</span>
+                    </div>
+                </section>
+
+                <section class="shadow-box">
+                    <div class="panel-header">
+                        <span class="panel-icon">⚑</span> ANALYSIS LIMITATIONS &amp; RECORDING BOUNDARIES
+                    </div>
+                    <div class="inv-limitations-body" id="inv-limitations-body"></div>
+                </section>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+{% block page_scripts %}
+<script src="/static/js/cloud_incident_detail.js?v=4.2"></script>
+{% endblock %}

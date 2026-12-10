@@ -1,0 +1,435 @@
+{% extends "public_base.html" %}
+{% set page_title = 'Flight-Recorder System Monitoring & 5-Minute Incident Reconstruction' %}
+
+{% block public_content %}
+<!-- Hero Section -->
+<section class="pub-hero">
+    <div class="pub-container pub-hero-grid">
+        <div>
+            <div class="pub-kicker">● MULTI-TENANT FLIGHT RECORDER // WINDOWS AGENT + CLOUD CONSOLE</div>
+            <h1>
+                Reconstruct What Happened in the <span class="hl-amber">5 Minutes Before Failure</span>
+            </h1>
+            <p class="pub-hero-lead">
+                Digital Black Box pairs a lightweight, privacy-conscious Windows telemetry agent with a
+                multi-tenant forensic cloud console. Capture local 1-second host metrics into a rolling
+                5-minute buffer, detect sustained anomalies and unexpected interruptions, and replay the
+                exact pre-incident evidence timeline without ever fabricating missing data.
+            </p>
+            <div class="pub-cta-row">
+                {% if cloud_authenticated %}
+                <a href="/cloud" class="pub-btn pub-btn-primary pub-btn-lg">[ OPEN CLOUD CONSOLE ]</a>
+                <a href="/cloud/onboarding" class="pub-btn pub-btn-cyan pub-btn-lg">[ PAIR A NEW DEVICE ]</a>
+                {% else %}
+                <a href="/auth/register" class="pub-btn pub-btn-primary pub-btn-lg">[ CREATE OPERATOR ACCOUNT ]</a>
+                <a href="/auth/login" class="pub-btn pub-btn-lg">[ OPERATOR SIGN IN ]</a>
+                {% endif %}
+                <a href="/download" class="pub-btn pub-btn-cyan pub-btn-lg">↓ WINDOWS AGENT</a>
+            </div>
+
+            <div class="pub-spec-strip" aria-label="Architecture specifications">
+                <div class="pub-spec-item">
+                    <div class="pub-spec-val">1 Hz Local</div>
+                    <div class="pub-spec-lbl">ROLLING 5-MIN BUFFER</div>
+                </div>
+                <div class="pub-spec-item">
+                    <div class="pub-spec-val">RLS Isolated</div>
+                    <div class="pub-spec-lbl">PER-ACCOUNT TENANCY</div>
+                </div>
+                <div class="pub-spec-item">
+                    <div class="pub-spec-val">Offline-First</div>
+                    <div class="pub-spec-lbl">SQLITE SYNC QUEUE</div>
+                </div>
+                <div class="pub-spec-item">
+                    <div class="pub-spec-val">PDF + JSON</div>
+                    <div class="pub-spec-lbl">FORENSIC REPORTS</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Hero Clearly Labeled Demo Preview -->
+        <div class="pub-cockpit-card" aria-label="Illustrative Time Machine demo preview">
+            <div class="pub-cockpit-bar">
+                <span>⏱ CLOUD TIME MACHINE // PREVIEW</span>
+                <span class="demo-pill">DEMO PREVIEW</span>
+            </div>
+            <div class="pub-cockpit-body">
+                <div class="pub-mini-metrics">
+                    <div class="pub-mini-box">
+                        <div class="lbl">CLASSIFICATION</div>
+                        <div class="val" style="color: var(--accent-amber);">SUSPECTED</div>
+                    </div>
+                    <div class="pub-mini-box">
+                        <div class="lbl">DETECTION WINDOW</div>
+                        <div class="val" style="color: var(--accent-cyan);">PARTIAL</div>
+                    </div>
+                    <div class="pub-mini-box">
+                        <div class="lbl">MISSING GAP</div>
+                        <div class="val" style="color: var(--accent-red);">EXPLICIT</div>
+                    </div>
+                </div>
+                <svg class="demo-svg" viewBox="0 0 520 195" role="img" aria-label="Illustrative telemetry timeline showing recorded CPU and RAM curves followed by an explicit shaded missing telemetry interval">
+                    <rect x="0" y="0" width="520" height="195" fill="#070a0e"/>
+                    <!-- Grid lines -->
+                    <line x1="42" y1="24" x2="500" y2="24" stroke="#1b2432" stroke-width="1"/>
+                    <line x1="42" y1="64" x2="500" y2="64" stroke="#1b2432" stroke-width="1"/>
+                    <line x1="42" y1="104" x2="500" y2="104" stroke="#1b2432" stroke-width="1"/>
+                    <line x1="42" y1="144" x2="500" y2="144" stroke="#1b2432" stroke-width="1"/>
+                    <!-- Explicit missing telemetry gap band -->
+                    <rect x="355" y="24" width="145" height="120" fill="rgba(239,68,68,0.16)"/>
+                    <line x1="355" y1="24" x2="355" y2="144" stroke="#ef4444" stroke-dasharray="4 3" stroke-width="1.2"/>
+                    <text x="366" y="42" fill="#fca5a5" font-family="JetBrains Mono, monospace" font-size="9">NO DATA (UNRECORDED GAP)</text>
+                    <!-- Illustrative CPU curve -->
+                    <polyline fill="none" stroke="#00d2ff" stroke-width="2"
+                        points="42,118 82,114 122,108 162,96 202,88 242,72 282,58 322,46 355,40"/>
+                    <!-- Illustrative RAM curve -->
+                    <polyline fill="none" stroke="#10b981" stroke-width="2"
+                        points="42,84 82,82 122,78 162,74 202,68 242,64 282,55 322,48 355,44"/>
+                    <!-- Legend -->
+                    <text x="44" y="16" fill="#00d2ff" font-family="JetBrains Mono, monospace" font-size="9">[CPU%]</text>
+                    <text x="94" y="16" fill="#10b981" font-family="JetBrains Mono, monospace" font-size="9">[RAM%]</text>
+                    <text x="148" y="16" fill="#f59e0b" font-family="JetBrains Mono, monospace" font-size="9">[ILLUSTRATIVE DEMO CURVE]</text>
+                    <!-- Axis labels -->
+                    <text x="10" y="28" fill="#6e7681" font-family="JetBrains Mono, monospace" font-size="8">100%</text>
+                    <text x="14" y="68" fill="#6e7681" font-family="JetBrains Mono, monospace" font-size="8">75%</text>
+                    <text x="14" y="108" fill="#6e7681" font-family="JetBrains Mono, monospace" font-size="8">50%</text>
+                    <text x="18" y="148" fill="#6e7681" font-family="JetBrains Mono, monospace" font-size="8">0%</text>
+                    <text x="42" y="164" fill="#8b949e" font-family="JetBrains Mono, monospace" font-size="8">T-300s</text>
+                    <text x="200" y="164" fill="#8b949e" font-family="JetBrains Mono, monospace" font-size="8">T-150s</text>
+                    <text x="330" y="164" fill="#f59e0b" font-family="JetBrains Mono, monospace" font-size="8">LAST HB</text>
+                    <text x="462" y="164" fill="#ef4444" font-family="JetBrains Mono, monospace" font-size="8">T-0s DET</text>
+                    <text x="42" y="183" fill="#6e7681" font-family="JetBrains Mono, monospace" font-size="8">Missing samples are shaded explicitly — never interpolated or fabricated.</text>
+                </svg>
+                <div class="pub-demo-footnote">
+                    <strong>ILLUSTRATIVE DEMO PREVIEW:</strong> Synthetic telemetry curve shown for interface demonstration only. Real accounts display only authenticated device telemetry.
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- Features Section -->
+<section class="pub-section pub-section-alt" id="features">
+    <div class="pub-container">
+        <div class="pub-section-head">
+            <div class="pub-section-kicker">// CORE CAPABILITIES</div>
+            <h2>Built Like an Aircraft Flight Recorder for Endpoint Reliability</h2>
+            <p>
+                Every component is designed around verifiable evidence, explicit data-completeness tracking,
+                and strict tenant isolation—without collecting invasive personal data.
+            </p>
+        </div>
+
+        <div class="pub-card-grid-3">
+            <article class="pub-card">
+                <span class="pub-card-code">CAPABILITY // 01</span>
+                <h3>Standalone 1 Hz Rolling Buffer</h3>
+                <p>
+                    The lightweight Python monitoring agent records CPU, RAM, disk, network byte deltas, and top
+                    non-sensitive process summaries every second into a local SQLite rolling 5-minute buffer,
+                    continuing to operate even while offline.
+                </p>
+            </article>
+            <article class="pub-card">
+                <span class="pub-card-code">CAPABILITY // 02</span>
+                <h3>Cloud Time Machine Playback</h3>
+                <p>
+                    Inspect pre-incident telemetry second-by-second with timeline scrubbing, play/pause, speed controls,
+                    event correlation maps, and explicit visual markers for any missing recording intervals.
+                </p>
+            </article>
+            <article class="pub-card">
+                <span class="pub-card-code">CAPABILITY // 03</span>
+                <h3>Evidence-Based Classification</h3>
+                <p>
+                    Separates <code>CONFIRMED</code> unexpected restarts, <code>OBSERVED</code> monitored process
+                    terminations, and <code>SUSPECTED</code> resource anomalies or telemetry interruptions—never
+                    claiming definitive root cause without corroborating logs.
+                </p>
+            </article>
+            <article class="pub-card">
+                <span class="pub-card-code">CAPABILITY // 04</span>
+                <h3>Multi-Device Fleet Dashboard</h3>
+                <p>
+                    Track all registered devices across one console with clear separation between registration state
+                    (<code>ACTIVE</code> / <code>REVOKED</code>) and live connectivity (<code>ONLINE</code> /
+                    <code>DEGRADED</code> / <code>OFFLINE</code>), plus time-range telemetry filters.
+                </p>
+            </article>
+            <article class="pub-card">
+                <span class="pub-card-code">CAPABILITY // 05</span>
+                <h3>Downloadable PDF &amp; JSON Reports</h3>
+                <p>
+                    Export structured JSON packages and vector-graphed forensic PDF investigation reports containing
+                    canonical UTC timestamps, host metadata, non-idle process rankings, event timelines, and explicit
+                    evidence limitations.
+                </p>
+            </article>
+            <article class="pub-card">
+                <span class="pub-card-code">CAPABILITY // 06</span>
+                <h3>Zero-Trust Pairing &amp; Multi-Tenant RLS</h3>
+                <p>
+                    Register endpoints using short-lived, single-use pairing codes that issue unique revocable device
+                    tokens stored hashed server-side. PostgreSQL Row Level Security isolates every customer account.
+                </p>
+            </article>
+        </div>
+    </div>
+</section>
+
+<!-- How It Works Section -->
+<section class="pub-section" id="how-it-works">
+    <div class="pub-container">
+        <div class="pub-section-head">
+            <div class="pub-section-kicker">// WORKFLOW</div>
+            <h2>From Account Registration to Cloud Incident Reconstruction in Four Steps</h2>
+            <p>
+                No private keys embedded in downloads, no local web server required on monitored endpoints, and
+                explicit opt-in consent before any telemetry leaves your machine.
+            </p>
+        </div>
+
+        <div class="pub-card-grid-4">
+            <article class="pub-card">
+                <span class="pub-card-code">STEP 01 // AUTH</span>
+                <h3>Create &amp; Verify Account</h3>
+                <p>
+                    Register with Supabase Auth, confirm your email address, and enter your isolated multi-tenant
+                    Cloud Fleet Console.
+                </p>
+            </article>
+            <article class="pub-card">
+                <span class="pub-card-code">STEP 02 // INSTALL</span>
+                <h3>Install Windows Agent</h3>
+                <p>
+                    Download the clean Windows agent bundle, verify its SHA-256 digest, review the telemetry disclosure,
+                    and confirm explicit monitoring consent.
+                </p>
+            </article>
+            <article class="pub-card">
+                <span class="pub-card-code">STEP 03 // PAIR</span>
+                <h3>Pair with Single-Use Code</h3>
+                <p>
+                    Generate a 10-minute single-use pairing code in the Onboarding Wizard. The agent exchanges it for a
+                    unique revocable credential stored with user-only ACLs.
+                </p>
+            </article>
+            <article class="pub-card">
+                <span class="pub-card-code">STEP 04 // INVESTIGATE</span>
+                <h3>Replay &amp; Export Evidence</h3>
+                <p>
+                    Monitor minute-aggregated fleet telemetry, investigate incident snapshots in the Cloud Time Machine,
+                    and export PDF or JSON forensic reports.
+                </p>
+            </article>
+        </div>
+    </div>
+</section>
+
+<!-- Clearly Labeled Demo Previews Section -->
+<section class="pub-section pub-section-alt" id="demo-previews">
+    <div class="pub-container">
+        <div class="pub-section-head">
+            <div class="pub-section-kicker">// INTERFACE PREVIEW (ILLUSTRATIVE DEMO ONLY)</div>
+            <h2>Explore the Dark Forensic Cloud Console</h2>
+            <p>
+                Every panel below is a clearly labeled <strong>illustrative demo preview</strong> representing the
+                console layout and evidence model—not live customer telemetry or production statistics.
+            </p>
+        </div>
+
+        <div class="demo-tabs" role="tablist" aria-label="Interface demo previews">
+            <button type="button" class="demo-tab-btn active" role="tab" aria-selected="true" data-demo-target="demo-fleet">01 // FLEET OVERVIEW PREVIEW</button>
+            <button type="button" class="demo-tab-btn" role="tab" aria-selected="false" data-demo-target="demo-timemachine">02 // TIME MACHINE PREVIEW</button>
+            <button type="button" class="demo-tab-btn" role="tab" aria-selected="false" data-demo-target="demo-report">03 // FORENSIC REPORT PREVIEW</button>
+        </div>
+
+        <div class="demo-panel active" id="demo-fleet" role="tabpanel">
+            <div class="pub-cockpit-bar">
+                <span>FLEET OVERVIEW // REGISTRATION VS. CONNECTIVITY MATRIX</span>
+                <span class="demo-pill">DEMO PREVIEW — ILLUSTRATIVE DATA</span>
+            </div>
+            <div class="demo-panel-body">
+                <svg class="demo-svg" viewBox="0 0 920 260" role="img" aria-label="Illustrative fleet overview panel preview">
+                    <rect x="0" y="0" width="920" height="260" fill="#090c10"/>
+                    <!-- KPI Boxes -->
+                    <rect x="20" y="20" width="166" height="72" fill="#11161d" stroke="#232d3d"/>
+                    <text x="32" y="42" fill="#8b949e" font-family="JetBrains Mono, monospace" font-size="10">TOTAL REGISTERED</text>
+                    <text x="32" y="72" fill="#e6edf3" font-family="JetBrains Mono, monospace" font-size="20">SAMPLE: 3</text>
+
+                    <rect x="198" y="20" width="166" height="72" fill="#11161d" stroke="#10b981"/>
+                    <text x="210" y="42" fill="#10b981" font-family="JetBrains Mono, monospace" font-size="10">ONLINE (&lt;=3m)</text>
+                    <text x="210" y="72" fill="#10b981" font-family="JetBrains Mono, monospace" font-size="20">SAMPLE: 2</text>
+
+                    <rect x="376" y="20" width="166" height="72" fill="#11161d" stroke="#f59e0b"/>
+                    <text x="388" y="42" fill="#f59e0b" font-family="JetBrains Mono, monospace" font-size="10">DEGRADED (3-10m)</text>
+                    <text x="388" y="72" fill="#f59e0b" font-family="JetBrains Mono, monospace" font-size="20">SAMPLE: 1</text>
+
+                    <rect x="554" y="20" width="166" height="72" fill="#11161d" stroke="#232d3d"/>
+                    <text x="566" y="42" fill="#8b949e" font-family="JetBrains Mono, monospace" font-size="10">OFFLINE (&gt;10m)</text>
+                    <text x="566" y="72" fill="#e6edf3" font-family="JetBrains Mono, monospace" font-size="20">SAMPLE: 0</text>
+
+                    <rect x="732" y="20" width="168" height="72" fill="#11161d" stroke="#ef4444"/>
+                    <text x="744" y="42" fill="#ef4444" font-family="JetBrains Mono, monospace" font-size="10">REVOKED</text>
+                    <text x="744" y="72" fill="#ef4444" font-family="JetBrains Mono, monospace" font-size="20">SAMPLE: 0</text>
+
+                    <!-- Device Matrix Table Mock -->
+                    <rect x="20" y="110" width="880" height="128" fill="#11161d" stroke="#232d3d"/>
+                    <rect x="20" y="110" width="880" height="28" fill="#161c26"/>
+                    <text x="34" y="128" fill="#8b949e" font-family="JetBrains Mono, monospace" font-size="10">DEMO DEVICE LABEL</text>
+                    <text x="270" y="128" fill="#8b949e" font-family="JetBrains Mono, monospace" font-size="10">REGISTRATION</text>
+                    <text x="410" y="128" fill="#8b949e" font-family="JetBrains Mono, monospace" font-size="10">CONNECTIVITY</text>
+                    <text x="565" y="128" fill="#8b949e" font-family="JetBrains Mono, monospace" font-size="10">CPU / RAM AVG</text>
+                    <text x="745" y="128" fill="#8b949e" font-family="JetBrains Mono, monospace" font-size="10">TELEMETRY STATE</text>
+
+                    <text x="34" y="162" fill="#e6edf3" font-family="JetBrains Mono, monospace" font-size="11">Demo-Workstation-01</text>
+                    <text x="270" y="162" fill="#00d2ff" font-family="JetBrains Mono, monospace" font-size="11">ACTIVE</text>
+                    <text x="410" y="162" fill="#10b981" font-family="JetBrains Mono, monospace" font-size="11">ONLINE</text>
+                    <text x="565" y="162" fill="#e6edf3" font-family="JetBrains Mono, monospace" font-size="11">22.4% / 61.0%</text>
+                    <text x="745" y="162" fill="#10b981" font-family="JetBrains Mono, monospace" font-size="11">FRESH</text>
+                    <line x1="20" y1="176" x2="900" y2="176" stroke="#1e2736"/>
+
+                    <text x="34" y="198" fill="#e6edf3" font-family="JetBrains Mono, monospace" font-size="11">Demo-Build-Node-02</text>
+                    <text x="270" y="198" fill="#00d2ff" font-family="JetBrains Mono, monospace" font-size="11">ACTIVE</text>
+                    <text x="410" y="198" fill="#f59e0b" font-family="JetBrains Mono, monospace" font-size="11">DEGRADED</text>
+                    <text x="565" y="198" fill="#e6edf3" font-family="JetBrains Mono, monospace" font-size="11">78.1% / 84.5%</text>
+                    <text x="745" y="198" fill="#f59e0b" font-family="JetBrains Mono, monospace" font-size="11">HISTORICAL</text>
+                    <text x="34" y="226" fill="#6e7681" font-family="JetBrains Mono, monospace" font-size="9">DEMO PREVIEW ONLY — Illustrative device names and numbers; actual dashboards render only your account's RLS-protected devices.</text>
+                </svg>
+            </div>
+        </div>
+
+        <div class="demo-panel" id="demo-timemachine" role="tabpanel">
+            <div class="pub-cockpit-bar">
+                <span>CLOUD TIME MACHINE // CANONICAL DETECTION-ANCHORED TIMELINE</span>
+                <span class="demo-pill">DEMO PREVIEW — ILLUSTRATIVE DATA</span>
+            </div>
+            <div class="demo-panel-body">
+                <svg class="demo-svg" viewBox="0 0 920 260" role="img" aria-label="Illustrative Cloud Time Machine reconstruction preview">
+                    <rect x="0" y="0" width="920" height="260" fill="#090c10"/>
+                    <rect x="20" y="18" width="880" height="36" fill="#11161d" stroke="#232d3d"/>
+                    <text x="34" y="40" fill="#f59e0b" font-family="JetBrains Mono, monospace" font-size="11">PLAYBACK CONTROLS: [ ◀ -5s ] [ ▶ PLAY ] [ +5s ▶ ]   SPEED: 1x / 2x / 5x   ANCHOR: DETECTION (T-0s)</text>
+                    <!-- Timeline scrub bar -->
+                    <rect x="20" y="72" width="600" height="124" fill="#0d1218" stroke="#232d3d"/>
+                    <rect x="440" y="72" width="180" height="124" fill="rgba(239,68,68,0.16)"/>
+                    <polyline fill="none" stroke="#00d2ff" stroke-width="2" points="36,162 110,154 190,145 270,126 350,104 440,92"/>
+                    <polyline fill="none" stroke="#10b981" stroke-width="2" points="36,134 110,132 190,128 270,118 350,108 440,100"/>
+                    <text x="36" y="92" fill="#00d2ff" font-family="JetBrains Mono, monospace" font-size="10">RECORDED PRE-INCIDENT TELEMETRY</text>
+                    <text x="454" y="92" fill="#fca5a5" font-family="JetBrains Mono, monospace" font-size="10">INTERRUPTION GAP</text>
+                    <text x="454" y="112" fill="#fca5a5" font-family="JetBrains Mono, monospace" font-size="9">T-0s = NO DATA</text>
+                    <!-- Event correlation pane -->
+                    <rect x="636" y="72" width="264" height="124" fill="#11161d" stroke="#232d3d"/>
+                    <text x="650" y="94" fill="#f59e0b" font-family="JetBrains Mono, monospace" font-size="10">DETERMINISTIC EVIDENCE</text>
+                    <text x="650" y="118" fill="#10b981" font-family="JetBrains Mono, monospace" font-size="9">[OBSERVED] Last heartbeat logged</text>
+                    <text x="650" y="138" fill="#f59e0b" font-family="JetBrains Mono, monospace" font-size="9">[SUSPECTED] Abrupt blackout gap</text>
+                    <text x="650" y="158" fill="#8b949e" font-family="JetBrains Mono, monospace" font-size="9">PID 0 excluded from rankings</text>
+                    <text x="650" y="178" fill="#8b949e" font-family="JetBrains Mono, monospace" font-size="9">Verify OS/kernel logs for cause</text>
+                    <text x="20" y="226" fill="#6e7681" font-family="JetBrains Mono, monospace" font-size="9">DEMO PREVIEW ONLY — Timestamps display in both canonical UTC and your browser's local timezone with zero fabricated samples.</text>
+                </svg>
+            </div>
+        </div>
+
+        <div class="demo-panel" id="demo-report" role="tabpanel">
+            <div class="pub-cockpit-bar">
+                <span>FORENSIC REPORT EXPORT // VECTOR PDF &amp; STRUCTURED JSON</span>
+                <span class="demo-pill">DEMO PREVIEW — ILLUSTRATIVE DATA</span>
+            </div>
+            <div class="demo-panel-body">
+                <svg class="demo-svg" viewBox="0 0 920 260" role="img" aria-label="Illustrative forensic PDF report export structure preview">
+                    <rect x="0" y="0" width="920" height="260" fill="#090c10"/>
+                    <rect x="24" y="18" width="872" height="54" fill="#101824" stroke="#f59e0b"/>
+                    <text x="40" y="39" fill="#f59e0b" font-family="JetBrains Mono, monospace" font-size="11">DIGITAL BLACK BOX // CLOUD FORENSIC INVESTIGATION REPORT (DEMO LAYOUT)</text>
+                    <text x="40" y="58" fill="#cbd5e1" font-family="JetBrains Mono, monospace" font-size="10">Report ID | Incident ID | Device Label | Generated (UTC) | SEVERITY | CLASSIFICATION</text>
+
+                    <rect x="24" y="84" width="276" height="122" fill="#11161d" stroke="#232d3d"/>
+                    <text x="38" y="106" fill="#00d2ff" font-family="JetBrains Mono, monospace" font-size="10">SECTIONS 1-2</text>
+                    <text x="38" y="128" fill="#e6edf3" font-family="JetBrains Mono, monospace" font-size="10">• Detection vs Last Heartbeat</text>
+                    <text x="38" y="148" fill="#e6edf3" font-family="JetBrains Mono, monospace" font-size="10">• Recording Coverage %</text>
+                    <text x="38" y="168" fill="#e6edf3" font-family="JetBrains Mono, monospace" font-size="10">• Vector CPU/RAM/Disk/Net</text>
+                    <text x="38" y="188" fill="#e6edf3" font-family="JetBrains Mono, monospace" font-size="10">• Shaded Missing Intervals</text>
+
+                    <rect x="322" y="84" width="276" height="122" fill="#11161d" stroke="#232d3d"/>
+                    <text x="336" y="106" fill="#00d2ff" font-family="JetBrains Mono, monospace" font-size="10">SECTIONS 3-4</text>
+                    <text x="336" y="128" fill="#e6edf3" font-family="JetBrains Mono, monospace" font-size="10">• Non-Idle Process Rankings</text>
+                    <text x="336" y="148" fill="#e6edf3" font-family="JetBrains Mono, monospace" font-size="10">• Multi-PID Group Sums</text>
+                    <text x="336" y="168" fill="#e6edf3" font-family="JetBrains Mono, monospace" font-size="10">• Observed Facts vs Suspected</text>
+                    <text x="336" y="188" fill="#e6edf3" font-family="JetBrains Mono, monospace" font-size="10">• Secrets Automatically Scrubbed</text>
+
+                    <rect x="620" y="84" width="276" height="122" fill="#11161d" stroke="#232d3d"/>
+                    <text x="634" y="106" fill="#00d2ff" font-family="JetBrains Mono, monospace" font-size="10">SECTIONS 5-6</text>
+                    <text x="634" y="128" fill="#e6edf3" font-family="JetBrains Mono, monospace" font-size="10">• Canonical UTC Event Timeline</text>
+                    <text x="634" y="148" fill="#e6edf3" font-family="JetBrains Mono, monospace" font-size="10">• Evidence Boundaries Box</text>
+                    <text x="634" y="168" fill="#e6edf3" font-family="JetBrains Mono, monospace" font-size="10">• Zero External PDF Libraries</text>
+                    <text x="634" y="188" fill="#e6edf3" font-family="JetBrains Mono, monospace" font-size="10">• Auth + RLS Owner Protected</text>
+
+                    <text x="24" y="232" fill="#6e7681" font-family="JetBrains Mono, monospace" font-size="9">DEMO PREVIEW ONLY — Actual exported PDF and JSON reports are generated exclusively from your own recorded cloud incidents.</text>
+                </svg>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- Benefits & Privacy-First Telemetry Section -->
+<section class="pub-section" id="privacy-boundaries">
+    <div class="pub-container">
+        <div class="pub-section-head">
+            <div class="pub-section-kicker">// PRIVACY BY ARCHITECTURE</div>
+            <h2>Clear Telemetry Boundaries &amp; Explicit Monitoring Consent</h2>
+            <p>
+                Digital Black Box is engineered for system reliability telemetry—never surveillance. Every Windows
+                installer run requires explicit user consent before recording or cloud sync is enabled.
+            </p>
+        </div>
+
+        <div class="pub-card-grid-2">
+            <div class="pub-card">
+                <span class="pub-card-code">COLLECTED // NON-SENSITIVE SYSTEM TELEMETRY</span>
+                <h3>What the Agent Records</h3>
+                <ul class="privacy-list collected">
+                    <li>CPU, RAM, and primary disk utilization percentages</li>
+                    <li>Network interface byte deltas and derived throughput (KB/s)</li>
+                    <li>Top periodic process summaries: PID, process name, CPU %, RAM %, status</li>
+                    <li>SHA-256 hashed hostname, OS family/release, architecture, logical CPU count</li>
+                    <li>Boot timestamps for unexpected restart detection and UTC event timestamps</li>
+                </ul>
+            </div>
+
+            <div class="pub-card">
+                <span class="pub-card-code">EXCLUDED // STRICTLY NEVER CAPTURED</span>
+                <h3>What Digital Black Box Never Collects</h3>
+                <ul class="privacy-list excluded">
+                    <li>No passwords, API keys, environment variables, or authentication tokens</li>
+                    <li>No keystrokes, mouse activity, clipboard data, or screen captures</li>
+                    <li>No process command-line arguments, personal files, or document contents</li>
+                    <li>No browsing history, emails, messages, or microphone/camera feeds</li>
+                    <li>No simulated/demo telemetry ever uploaded into real cloud tables</li>
+                </ul>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- Download Agent Callout -->
+<section class="pub-section pub-section-alt" id="download-agent">
+    <div class="pub-container">
+        <div class="pub-card" style="border-color: var(--border-highlight);">
+            <div class="pub-section-kicker">// WINDOWS MONITORING AGENT (v{{ agent_version }})</div>
+            <h2 style="font-size: 1.55rem; margin-bottom: 0.45rem;">Ready to Connect a Windows Workstation?</h2>
+            <p style="font-family: 'Inter', var(--font-ui), sans-serif; color: var(--text-secondary); max-width: 72ch;">
+                Download the clean Windows agent installer bundle—including explicit consent verification, user-scoped
+                installation, strict Windows ACL credential protection, optional startup task setup, PyInstaller
+                standalone executable build scripts, and one-command clean uninstallation. Zero secrets or credentials
+                are embedded in any downloadable file.
+            </p>
+            <div class="pub-cta-row" style="margin-top: 1rem; margin-bottom: 0;">
+                <a href="/download" class="pub-btn pub-btn-cyan pub-btn-lg">↓ DOWNLOAD WINDOWS AGENT &amp; VERIFY SHA-256</a>
+                {% if cloud_authenticated %}
+                <a href="/cloud/onboarding" class="pub-btn pub-btn-primary pub-btn-lg">[ OPEN GUIDED ONBOARDING ]</a>
+                {% else %}
+                <a href="/auth/register" class="pub-btn pub-btn-primary pub-btn-lg">[ CREATE ACCOUNT FIRST ]</a>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</section>
+{% endblock %}

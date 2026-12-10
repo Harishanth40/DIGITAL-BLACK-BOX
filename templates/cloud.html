@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DIGITAL BLACK BOX // Cloud Telemetry &amp; Device Console</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=JetBrains+Mono:wght@300;400;500;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/css/blackbox.css">
+</head>
+<body class="forensic-theme">
+    <div class="grid-background"></div>
+    <div class="scanline-overlay"></div>
+
+    <div class="app-container">
+        <header class="console-header">
+            <div class="header-brand">
+                <div class="brand-badge">
+                    <span class="pulse-indicator"></span>
+                    <span class="brand-title">DIGITAL BLACK BOX // CLOUD</span>
+                </div>
+                <div class="sys-status-tag">
+                    <span class="label">OPERATOR:</span>
+                    <span class="val online-val">{{ user.email }}</span>
+                </div>
+            </div>
+
+            <div class="header-actions cloud-header-actions">
+                <a class="console-btn nav-link-btn" href="/">← LOCAL WORKSTATION</a>
+                <form method="POST" action="/auth/logout" style="display:inline;">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="console-btn">[ LOGOUT ]</button>
+                </form>
+            </div>
+        </header>
+
+        <main class="workstation-viewport cloud-grid">
+            <!-- Left Column: Device Pairing, Credential Rotation/Revocation, Retention -->
+            <section class="cloud-col">
+                <div class="shadow-box">
+                    <div class="panel-header">
+                        <span class="panel-icon">🔑</span> REGISTER NEW DEVICE (SINGLE-USE PAIRING CODE)
+                    </div>
+                    <div class="cloud-panel-body">
+                        <form id="form-create-pairing" class="forensic-inline-form">
+                            <input class="forensic-input" id="pair-label" type="text" value="Workstation" maxlength="120" placeholder="Device label (e.g. Prod-Win11)">
+                            <button type="submit" class="btn-report-gen">[ GENERATE PAIRING CODE ]</button>
+                        </form>
+                        <div id="pairing-result-box" class="pairing-result-box" style="display:none;"></div>
+                    </div>
+                </div>
+
+                <div class="shadow-box">
+                    <div class="panel-header panel-header-flex">
+                        <span><span class="panel-icon">🖥</span> REGISTERED CLOUD DEVICES</span>
+                        <button class="console-btn" id="btn-refresh-cloud">↻ REFRESH</button>
+                    </div>
+                    <div id="cloud-devices-list" class="cloud-panel-body">
+                        <div class="empty-state-text">Loading registered devices...</div>
+                    </div>
+                </div>
+
+                <div class="shadow-box">
+                    <div class="panel-header">
+                        <span class="panel-icon">🗄</span> CLOUD STORAGE RETENTION (FREE-TIER CONTROL)
+                    </div>
+                    <div class="cloud-panel-body">
+                        <form id="form-retention" class="forensic-inline-form">
+                            <input class="forensic-input" id="retention-days" type="number" min="1" max="90" value="{{ default_retention_days }}" title="Telemetry retention days (1-90)">
+                            <input class="forensic-input" id="incident-retention-days" type="number" min="7" max="365" value="90" title="Incident &amp; snapshot retention days (7-365)">
+                            <button type="submit" class="console-btn">[ APPLY &amp; PURGE EXPIRED DATA ]</button>
+                        </form>
+                        <div id="retention-status" class="auth-helper-text" style="margin-top:0.5rem;"></div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Right Column: Cloud Incidents & Aggregated 1-Min Telemetry Batches -->
+            <section class="cloud-col">
+                <div class="shadow-box">
+                    <div class="panel-header">
+                        <span class="panel-icon">⚠</span> CLOUD-SYNCED REAL INCIDENTS (RLS ISOLATED)
+                    </div>
+                    <div id="cloud-incidents-list" class="cloud-panel-body">
+                        <div class="empty-state-text">Loading cloud incidents...</div>
+                    </div>
+                </div>
+
+                <div class="shadow-box">
+                    <div class="panel-header">
+                        <span class="panel-icon">📈</span> RECENT AGGREGATED TELEMETRY (~1-MIN BATCHES)
+                    </div>
+                    <div class="cloud-panel-body">
+                        <table class="proc-table">
+                            <thead>
+                                <tr>
+                                    <th>WINDOW END (UTC)</th>
+                                    <th>SAMPLES</th>
+                                    <th>CPU AVG/MAX</th>
+                                    <th>RAM AVG/MAX</th>
+                                    <th>DISK MAX</th>
+                                </tr>
+                            </thead>
+                            <tbody id="cloud-telemetry-body">
+                                <tr><td colspan="5" class="empty-state-text">Loading telemetry batches...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <!-- Cloud Snapshot Modal -->
+    <div class="modal-backdrop" id="cloud-snapshot-modal" style="display:none;">
+        <div class="report-modal-content">
+            <div class="report-modal-toolbar">
+                <span style="font-family:var(--font-mono); color:var(--accent-amber); font-weight:bold;">CLOUD 5-MINUTE INCIDENT SNAPSHOT</span>
+                <button class="console-btn" id="btn-close-cloud-modal">✕ CLOSE</button>
+            </div>
+            <div class="printable-forensic-report" id="cloud-snapshot-body"></div>
+        </div>
+    </div>
+
+    <script>
+        const CloudConsole = {
+            csrfToken: '{{ csrf_token() }}',
+            supabaseUrl: '{{ supabase_url }}',
+
+            esc(str) {
+                return String(str == null ? '' : str)
+                    .replace(/&/g, '&amp;')
+                    .replace(/</g, '&lt;')
+                    .replace(/>/g, '&gt;')
+                    .replace(/"/g, '&quot;');
+            },
+
+            init() {
+                document.getElementById('form-create-pairing').addEventListener('submit', (e) => {
+                    e.preventDefault();
+                    this.createPairingCode();
+                });
+                document.getElementById('form-retention').addEventListener('submit', (e) => {
+                    e.preventDefault();
+                    this.applyRetention();
+                });
+                document.getElementById('btn-refresh-cloud').addEventListener('click', () => this.refreshAll());
+                document.getElementById('btn-close-cloud-modal').addEventListener('click', () => {
+                    document.getElementById('cloud-snapshot-modal').style.display = 'none';
+                });
+                this.refreshAll();
+            },
+
+            async refreshAll() {
+                await Promise.all([this.loadDevices(), this.loadIncidents(), this.loadTelemetry()]);
+            },
+
+            async createPairingCode() {
+                const label = document.getElementById('pair-label').value || 'Workstation';
+                const box = document.getElementById('pairing-result-box');
+                box.style.display = 'block';
+                box.innerHTML = '<div class="empty-state-text">Generating single-use pairing code...</div>';
+                try {
+                    const res = await fetch('/api/cloud/pairing-codes', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': this.csrfToken },
+                        body: JSON.stringify({ label, ttl_minutes: 10 })
+                    });
+                    const data = await res.json();
+                    if (!res.ok) throw new Error(data.error || 'Failed to generate pairing code');
+                    const cmd = `python -m agent pair --code ${data.pairing_code} --label "${label}"`;
+                    box.innerHTML = `
+                        <div class="forensic-alert info">
+                            <strong>ONE-TIME PAIRING CODE (expires ${this.esc(data.expires_at)}):</strong><br>
+                            <code style="font-size:1.1rem; color:var(--accent-amber);">${this.esc(data.pairing_code)}</code><br><br>
+                            Run in PowerShell on the target workstation:<br>
+                            <code>${this.esc(cmd)}</code>
+                        </div>
+                    `;
+                } catch (err) {
+                    box.innerHTML = `<div class="forensic-alert error">${this.esc(err.message)}</div>`;
+                }
+            },
+
+            async loadDevices() {
+                const el = document.getElementById('cloud-devices-list');
+                try {
+                    const res = await fetch('/api/cloud/devices');
+                    const data = await res.json();
+                    if (!res.ok) throw new Error(data.error || 'Unable to load devices');
+                    const devices = data.devices || [];
+                    if (devices.length === 0) {
+                        el.innerHTML = '<div class="empty-state-text">No paired devices yet. Generate a single-use pairing code above.</div>';
+                        return;
+                    }
+                    el.innerHTML = devices.map(d => `
+                        <div class="incident-card-sm ${d.status === 'REVOKED' ? '' : 'observed-card'}" style="margin-bottom:0.75rem;">
+                            <div class="inc-card-head">
+                                <span class="inc-card-id">${this.esc(d.label)}</span>
+                                <span class="origin-pill ${d.status === 'ACTIVE' ? 'REAL' : 'SIMULATED'}">${this.esc(d.status)}</span>
+                            </div>
+                            <div style="font-family:var(--font-mono); font-size:0.74rem; color:var(--text-secondary);">
+                                Agent ID: ${this.esc(d.agent_device_id)} · OS: ${this.esc(d.os_family)} ${this.esc(d.os_release)} (${this.esc(d.architecture)})<br>
+                                Last Seen (UTC): ${this.esc(d.last_seen_at || 'Never')}
+                            </div>
+                            <div class="recon-empty-actions">
+                                ${d.status === 'ACTIVE'
+                                    ? `<button class="console-btn" onclick="CloudConsole.rotateDevice('${this.esc(d.id)}')">🔄 ROTATE CREDENTIALS</button>
+                                       <button class="btn-investigate" style="margin-top:0;" onclick="CloudConsole.revokeDevice('${this.esc(d.id)}')">⛔ REVOKE</button>`
+                                    : '<span class="empty-state-text">Permanently revoked — register a new device identity to re-enroll.</span>'}
+                            </div>
+                        </div>
+                    `).join('');
+                } catch (err) {
+                    el.innerHTML = `<div class="forensic-alert error">${this.esc(err.message)}</div>`;
+                }
+            },
+
+            async revokeDevice(deviceId) {
+                const res = await fetch(`/api/cloud/devices/${encodeURIComponent(deviceId)}/revoke`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': this.csrfToken },
+                    body: JSON.stringify({ reason: 'Revoked via Cloud Console' })
+                });
+                const data = await res.json();
+                if (!res.ok) alert(data.error || 'Revocation failed');
+                this.loadDevices();
+            },
+
+            async rotateDevice(deviceId) {
+                const box = document.getElementById('pairing-result-box');
+                const res = await fetch(`/api/cloud/devices/${encodeURIComponent(deviceId)}/rotate`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': this.csrfToken },
+                    body: JSON.stringify({ mode: 'pairing_code' })
+                });
+                const data = await res.json();
+                box.style.display = 'block';
+                if (!res.ok) {
+                    box.innerHTML = `<div class="forensic-alert error">${this.esc(data.error || 'Rotation failed')}</div>`;
+                    return;
+                }
+                const cmd = `python -m agent pair --code ${data.pairing_code}`;
+                box.innerHTML = `
+                    <div class="forensic-alert info">
+                        <strong>PRIOR CREDENTIALS REVOKED. ROTATION CODE:</strong>
+                        <code style="font-size:1.05rem; color:var(--accent-amber);">${this.esc(data.pairing_code)}</code><br>
+                        Run on the workstation: <code>${this.esc(cmd)}</code>
+                    </div>
+                `;
+                this.loadDevices();
+            },
+
+            async applyRetention() {
+                const days = parseInt(document.getElementById('retention-days').value || '14', 10);
+                const incDays = parseInt(document.getElementById('incident-retention-days').value || '90', 10);
+                const statusEl = document.getElementById('retention-status');
+                statusEl.innerText = 'Applying cloud retention policy...';
+                const res = await fetch('/api/cloud/retention', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': this.csrfToken },
+                    body: JSON.stringify({ retention_days: days, incident_retention_days: incDays })
+                });
+                const data = await res.json();
+                statusEl.innerText = res.ok
+                    ? `Retention saved (telemetry: ${data.retention_days}d, incidents: ${data.incident_retention_days || incDays}d). Purged ${data.purged_telemetry_batches || 0} batches & ${data.purged_incidents || 0} incidents.`
+                    : (data.error || 'Retention update failed.');
+                this.loadTelemetry();
+                this.loadIncidents();
+            },
+
+            async loadIncidents() {
+                const el = document.getElementById('cloud-incidents-list');
+                try {
+                    const res = await fetch('/api/cloud/incidents?limit=25');
+                    const data = await res.json();
+                    if (!res.ok) throw new Error(data.error || 'Unable to load incidents');
+                    const incs = data.incidents || [];
+                    if (incs.length === 0) {
+                        el.innerHTML = '<div class="empty-state-text">No real incidents uploaded yet (simulated incidents are never uploaded to cloud).</div>';
+                        return;
+                    }
+                    el.innerHTML = incs.map(inc => `
+                        <div class="incident-card-sm ${inc.verification_status === 'OBSERVED' ? 'observed-card' : (inc.verification_status === 'SUSPECTED' ? 'suspected-card' : '')}" style="margin-bottom:0.75rem;">
+                            <div class="inc-card-head">
+                                <span class="inc-card-id">${this.esc(inc.local_incident_id)}</span>
+                                <span class="inc-card-time">${this.esc(inc.occurred_at)}</span>
+                            </div>
+                            <div class="inc-meta-pills">
+                                <span class="origin-pill REAL">REAL</span>
+                                <span class="verification-tag ${this.esc(inc.verification_status)}">${this.esc(inc.verification_status)}</span>
+                            </div>
+                            <div class="inc-card-title">${this.esc(inc.title)}</div>
+                            <div style="font-family:var(--font-mono); font-size:0.75rem; color:var(--text-muted);">${this.esc(inc.summary)}</div>
+                            <button class="btn-investigate" onclick="CloudConsole.inspectIncident('${this.esc(inc.id)}')">[ INSPECT 5-MIN SNAPSHOT ]</button>
+                        </div>
+                    `).join('');
+                } catch (err) {
+                    el.innerHTML = `<div class="forensic-alert error">${this.esc(err.message)}</div>`;
+                }
+            },
+
+            async inspectIncident(incidentId) {
+                const modal = document.getElementById('cloud-snapshot-modal');
+                const body = document.getElementById('cloud-snapshot-body');
+                body.innerHTML = '<div class="empty-state-text">Loading cloud incident snapshot...</div>';
+                modal.style.display = 'flex';
+                try {
+                    const res = await fetch(`/api/cloud/incidents/${encodeURIComponent(incidentId)}`);
+                    const data = await res.json();
+                    if (!res.ok) throw new Error(data.error || 'Failed to load incident');
+                    const inc = data.incident;
+                    const snap = data.snapshot || {};
+                    const events = data.events || [];
+                    body.innerHTML = `
+                        <div class="report-header-banner">
+                            <h1>${this.esc(inc.local_incident_id)} // ${this.esc(inc.verification_status)}</h1>
+                            <div style="color:var(--text-secondary); font-size:0.8rem;">${this.esc(inc.title)} · ${this.esc(inc.occurred_at)}</div>
+                        </div>
+                        <p style="margin-bottom:1rem; font-size:0.82rem;">${this.esc(inc.summary)}</p>
+                        <div class="report-section-title">// 5-MINUTE SNAPSHOT METRICS</div>
+                        <p style="font-size:0.82rem; margin-bottom:1rem;">
+                            Samples: <strong>${this.esc(snap.sample_count || 0)}</strong> ·
+                            CPU Peak: <strong>${this.esc(snap.cpu_peak || 0)}%</strong> ·
+                            RAM Peak: <strong>${this.esc(snap.memory_peak || 0)}%</strong> ·
+                            Disk Peak: <strong>${this.esc(snap.disk_peak || 0)}%</strong>
+                        </p>
+                        <div class="report-section-title">// RECONSTRUCTION TIMELINE</div>
+                        <table class="proc-table">
+                            <thead><tr><th>TIME</th><th>OFFSET</th><th>CATEGORY</th><th>EVENT</th></tr></thead>
+                            <tbody>
+                                ${events.map(ev => `<tr><td>${this.esc(ev.event_time)}</td><td>T${this.esc(ev.offset_seconds)}s</td><td>${this.esc(ev.category)}</td><td>${this.esc(ev.message)}</td></tr>`).join('')}
+                            </tbody>
+                        </table>
+                    `;
+                } catch (err) {
+                    body.innerHTML = `<div class="forensic-alert error">${this.esc(err.message)}</div>`;
+                }
+            },
+
+            async loadTelemetry() {
+                const tbody = document.getElementById('cloud-telemetry-body');
+                try {
+                    const res = await fetch('/api/cloud/telemetry?limit=20');
+                    const data = await res.json();
+                    if (!res.ok) throw new Error(data.error || 'Unable to load telemetry');
+                    const batches = data.telemetry_batches || [];
+                    if (batches.length === 0) {
+                        tbody.innerHTML = '<tr><td colspan="5" class="empty-state-text">No cloud telemetry batches uploaded yet.</td></tr>';
+                        return;
+                    }
+                    tbody.innerHTML = batches.map(b => `
+                        <tr>
+                            <td>${this.esc(b.window_end)}</td>
+                            <td>${this.esc(b.sample_count)}</td>
+                            <td>${this.esc(b.cpu_avg)}% / ${this.esc(b.cpu_max)}%</td>
+                            <td>${this.esc(b.memory_avg)}% / ${this.esc(b.memory_max)}%</td>
+                            <td>${this.esc(b.disk_max)}%</td>
+                        </tr>
+                    `).join('');
+                } catch (err) {
+                    tbody.innerHTML = `<tr><td colspan="5" class="empty-state-text">${this.esc(err.message)}</td></tr>`;
+                }
+            }
+        };
+
+        document.addEventListener('DOMContentLoaded', () => CloudConsole.init());
+    </script>
+</body>
+</html>

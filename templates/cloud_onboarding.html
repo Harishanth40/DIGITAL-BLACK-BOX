@@ -1,0 +1,116 @@
+{% extends "cloud_base.html" %}
+{% block content %}
+<div id="onboarding-error" class="state-box error-state" style="display:none;"></div>
+
+<div class="onboarding-launch-banner" id="onboarding-complete-banner" style="display:none; border-color: var(--accent-green); background: rgba(16, 185, 129, 0.08);">
+    <div>
+        <strong style="color: var(--accent-green); font-family: var(--font-mono);">✓ ONBOARDING COMPLETE // TELEMETRY ACTIVE</strong>
+        <div style="font-size: 0.86rem; color: var(--text-secondary); margin-top: 0.25rem;">
+            Your paired Windows monitoring agent is streaming authenticated telemetry to your isolated cloud workspace.
+        </div>
+    </div>
+    <div style="display:flex; gap: 0.6rem; flex-wrap: wrap;">
+        <a href="/cloud" class="pub-btn pub-btn-primary">OPEN FLEET OVERVIEW →</a>
+        <a href="/cloud/monitoring" class="pub-btn pub-btn-cyan">LIVE MONITORING</a>
+    </div>
+</div>
+
+<div class="onboarding-grid"
+     id="onboarding-root"
+     data-supabase-url="{{ public_supabase_url }}"
+     data-bundle-version="{{ bundle_version }}">
+
+    <!-- Step 1: Account Ready -->
+    <section class="onboarding-step step-done" id="step-1">
+        <div class="onboarding-step-head">
+            <span><strong>STEP 01 //</strong> OPERATOR ACCOUNT &amp; MULTI-TENANT RLS</span>
+            <span class="step-badge done" id="step-1-badge">VERIFIED</span>
+        </div>
+        <div class="onboarding-step-body">
+            <p style="font-size: 0.9rem; color: var(--text-secondary);">
+                Signed in as <strong style="color: var(--text-primary);">{{ user.email }}</strong>.
+                Your cloud devices, telemetry batches, and 5-minute incident snapshots are isolated strictly under your account via PostgreSQL Row Level Security.
+            </p>
+        </div>
+    </section>
+
+    <!-- Step 2: Download Clean Windows Agent -->
+    <section class="onboarding-step" id="step-2">
+        <div class="onboarding-step-head">
+            <span><strong>STEP 02 //</strong> DOWNLOAD WINDOWS MONITORING AGENT (v{{ bundle_version }})</span>
+            <span class="step-badge active" id="step-2-badge">REQUIRED ON ENDPOINT</span>
+        </div>
+        <div class="onboarding-step-body">
+            <p style="font-size: 0.9rem; color: var(--text-secondary);">
+                Download the clean Windows agent package to the workstation you want to monitor. Zero private credentials
+                are embedded in the download, and installation prompts for explicit informed monitoring consent.
+            </p>
+            <div style="display:flex; flex-wrap:wrap; gap:0.65rem;">
+                <a href="/download/windows-agent-bundle.zip" class="pub-btn pub-btn-cyan">↓ DOWNLOAD WINDOWS AGENT (.ZIP)</a>
+                <a href="/download/windows-agent-bundle.sha256" class="pub-btn">SHA-256 CHECKSUM</a>
+                <a href="/download" class="pub-btn">FULL INSTALL GUIDE</a>
+            </div>
+            <div class="cmd-header" style="margin-top:0.25rem;">
+                <span>BUNDLE SHA-256</span>
+            </div>
+            <div class="cmd-block">{{ bundle_sha256 }}</div>
+        </div>
+    </section>
+
+    <!-- Step 3: Generate Single-Use Pairing Code -->
+    <section class="onboarding-step" id="step-3">
+        <div class="onboarding-step-head">
+            <span><strong>STEP 03 //</strong> GENERATE SINGLE-USE PAIRING CODE</span>
+            <span class="step-badge active" id="step-3-badge">PENDING</span>
+        </div>
+        <div class="onboarding-step-body">
+            <p style="font-size: 0.9rem; color: var(--text-secondary);">
+                Issue a 10-minute single-use pairing code for this workstation. The Windows installer exchanges this code
+                once for a unique revocable device token stored under user-only Windows file permissions.
+            </p>
+            <form id="onboarding-pair-form" class="forensic-form" style="max-width: 520px;">
+                <label class="forensic-label" for="onb-device-label">WORKSTATION DISPLAY LABEL</label>
+                <input class="forensic-input" id="onb-device-label" type="text" maxlength="120" value="Primary-Workstation" required placeholder="e.g. Eng-Laptop-01">
+                <div style="display:flex; gap: 0.65rem; flex-wrap: wrap; margin-top: 0.5rem;">
+                    <button type="submit" class="pub-btn pub-btn-primary" id="btn-onb-generate">
+                        [ GENERATE SINGLE-USE PAIRING CODE ]
+                    </button>
+                </div>
+            </form>
+
+            <div id="onb-code-panel" style="display:none; margin-top: 0.5rem;">
+                <div class="forensic-alert info" id="onb-code-banner"></div>
+                <div class="cmd-header" style="margin-top: 0.65rem;">
+                    <span>RUN IN WINDOWS POWERSHELL ON THE TARGET WORKSTATION</span>
+                    <button type="button" class="pub-btn" id="btn-copy-onb-cmd">COPY COMMAND</button>
+                </div>
+                <pre class="cmd-block" id="onb-powershell-cmd"></pre>
+                <p style="font-size: 0.78rem; font-family: var(--font-mono); color: var(--text-muted); margin-top: 0.45rem;">
+                    Security note: This code expires automatically and can only be redeemed once. You can revoke or rotate the device anytime from the Devices page.
+                </p>
+            </div>
+        </div>
+    </section>
+
+    <!-- Step 4: Verify Live Device Pairing & Heartbeat -->
+    <section class="onboarding-step" id="step-4">
+        <div class="onboarding-step-head">
+            <span><strong>STEP 04 //</strong> VERIFY PAIRED DEVICE &amp; LIVE TELEMETRY</span>
+            <span class="step-badge" id="step-4-badge">CHECKING...</span>
+        </div>
+        <div class="onboarding-step-body">
+            <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:0.75rem;">
+                <p id="onb-status-summary" style="font-size: 0.9rem; color: var(--text-secondary);">
+                    Checking your account for paired devices and incoming telemetry batches...
+                </p>
+                <button type="button" class="pub-btn pub-btn-cyan" id="btn-onb-recheck">↻ CHECK CONNECTION STATUS</button>
+            </div>
+            <div id="onb-device-list"></div>
+        </div>
+    </section>
+</div>
+{% endblock %}
+
+{% block page_scripts %}
+<script src="/static/js/cloud_onboarding.js?v=5.0"></script>
+{% endblock %}

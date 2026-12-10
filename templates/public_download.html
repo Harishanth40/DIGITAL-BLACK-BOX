@@ -1,0 +1,109 @@
+{% extends "public_base.html" %}
+{% set page_title = 'Download Windows Monitoring Agent' %}
+
+{% block public_content %}
+<section class="pub-section">
+    <div class="pub-container">
+        <div class="pub-section-head">
+            <div class="pub-section-kicker">// WINDOWS MONITORING AGENT // v{{ bundle_version }}</div>
+            <h1>Download &amp; Install the Windows Monitoring Agent</h1>
+            <p>
+                Install the standalone Digital Black Box agent on authorized Windows 10/11 systems. The downloadable
+                archive contains only open-source agent code and PowerShell installer/uninstaller scripts—never private
+                keys, <code>.env</code> files, local databases, or customer credentials.
+            </p>
+        </div>
+
+        <div class="pub-card-grid-2" style="margin-bottom: 1.5rem;">
+            <div class="pub-card" style="border-color: var(--accent-cyan);">
+                <span class="pub-card-code">CLEAN DISTRIBUTABLE ARCHIVE ({{ bundle_file_count }} FILES)</span>
+                <h3>Windows Agent Bundle (ZIP)</h3>
+                <p>
+                    Includes standalone Python agent modules, interactive PowerShell installer with explicit consent
+                    prompt, Windows Task Scheduler startup configuration, clean uninstaller, and PyInstaller
+                    <code>.exe</code> build scripts.
+                </p>
+                <div class="pub-cta-row" style="margin: 0.65rem 0 0.4rem 0;">
+                    <a href="/download/windows-agent-bundle.zip" class="pub-btn pub-btn-primary pub-btn-lg">↓ DOWNLOAD WINDOWS AGENT (.ZIP)</a>
+                    <a href="/download/windows-agent-bundle.sha256" class="pub-btn pub-btn-cyan">SHA-256 CHECKSUM</a>
+                </div>
+                <div class="cmd-header" style="margin-top: 0.4rem;">
+                    <span>EXPECTED SHA-256 DIGEST</span>
+                </div>
+                <div class="cmd-block" id="cmd-sha">{{ bundle_sha256 }}</div>
+            </div>
+
+            <div class="pub-card">
+                <span class="pub-card-code">CONSENT &amp; SECURITY GUARANTEES</span>
+                <h3>Before You Install</h3>
+                <ul class="privacy-list collected">
+                    <li>Installs user-scoped to <code>%LOCALAPPDATA%\DigitalBlackBox\Agent</code> (no admin required)</li>
+                    <li>Requires explicit informed monitoring consent before capturing telemetry</li>
+                    <li>Cloud sync remains <strong>disabled by default</strong> until paired with a single-use code</li>
+                    <li>Device credentials are locked to your Windows user account via <code>icacls</code> ACLs</li>
+                    <li>Includes clean uninstallation with optional local telemetry purge (<code>-PurgeData</code>)</li>
+                </ul>
+            </div>
+        </div>
+
+        <div class="pub-card" style="margin-bottom: 1.4rem;">
+            <span class="pub-card-code">STEP-BY-STEP WINDOWS POWERSHELL INSTALLATION</span>
+            <h3>1. Verify Checksum, Extract &amp; Run Guided Installer</h3>
+            <p>
+                Requires Python 3.10+ on Windows (or build the standalone <code>DigitalBlackBoxAgent.exe</code>
+                executable using the included PyInstaller spec).
+            </p>
+            <div class="cmd-header">
+                <span>WINDOWS POWERSHELL</span>
+                <button type="button" class="pub-btn" data-copy-target="cmd-install-ps">COPY</button>
+            </div>
+            <pre class="cmd-block" id="cmd-install-ps"># 1. Verify archive integrity against the published SHA-256 digest
+(Get-FileHash .\digital-black-box-windows-agent-v{{ bundle_version }}.zip -Algorithm SHA256).Hash.ToLower()
+
+# 2. Extract into a clean temporary folder
+Expand-Archive -Path .\digital-black-box-windows-agent-v{{ bundle_version }}.zip -DestinationPath .\dbb-installer -Force
+
+# 3. Run the interactive installer (prompts for explicit monitoring consent)
+powershell -ExecutionPolicy Bypass -File .\dbb-installer\install_agent.ps1</pre>
+        </div>
+
+        <div class="pub-card-grid-2">
+            <div class="pub-card">
+                <span class="pub-card-code">PAIRING WITH CLOUD CONSOLE</span>
+                <h3>2. Pair with a Single-Use Code</h3>
+                <p>
+                    Sign in to your Cloud Console, open <a href="/cloud/onboarding" style="color: var(--accent-cyan);">Device Onboarding</a>,
+                    and generate a short-lived pairing code. Never share pairing codes or device credentials.
+                </p>
+                <div class="cmd-header">
+                    <span>PAIR &amp; ENABLE CLOUD SYNC</span>
+                    <button type="button" class="pub-btn" data-copy-target="cmd-pair-ps">COPY</button>
+                </div>
+                <pre class="cmd-block" id="cmd-pair-ps">powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\DigitalBlackBox\Agent\install_agent.ps1" `
+  -SupabaseUrl "{{ public_supabase_url or 'https://YOUR_PROJECT_REF.supabase.co' }}" `
+  -PairingCode "YOUR-SINGLE-USE-CODE" `
+  -DeviceLabel "My-Workstation" `
+  -EnableStartup</pre>
+            </div>
+
+            <div class="pub-card">
+                <span class="pub-card-code">STANDALONE EXECUTABLE &amp; UNINSTALL</span>
+                <h3>3. Optional EXE Build &amp; Clean Uninstall</h3>
+                <p>
+                    Build a self-contained <code>DigitalBlackBoxAgent.exe</code> with PyInstaller, or cleanly remove
+                    the agent and startup task at any time.
+                </p>
+                <div class="cmd-header">
+                    <span>BUILD EXE / UNINSTALL</span>
+                    <button type="button" class="pub-btn" data-copy-target="cmd-uninst-ps">COPY</button>
+                </div>
+                <pre class="cmd-block" id="cmd-uninst-ps"># Optional: Build standalone Windows EXE (requires PyInstaller)
+powershell -ExecutionPolicy Bypass -File .\dbb-installer\packaging\build_agent_exe.ps1
+
+# Clean uninstall (preserves local data unless -PurgeData is passed)
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\DigitalBlackBox\Agent\uninstall_agent.ps1" -PurgeData</pre>
+            </div>
+        </div>
+    </div>
+</section>
+{% endblock %}

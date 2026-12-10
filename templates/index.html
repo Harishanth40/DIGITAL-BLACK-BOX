@@ -50,7 +50,10 @@
                 </button>
             </nav>
 
-            <div class="header-actions">
+            <div class="header-actions cloud-header-actions">
+                <a class="console-btn nav-link-btn" href="{% if cloud_authenticated %}/cloud{% else %}/auth/login{% endif %}">
+                    ☁ {% if cloud_authenticated %}CLOUD CONSOLE{% else %}CLOUD SIGN IN{% endif %}
+                </a>
                 <button class="btn-simulation" id="btn-run-simulation">
                     <span class="btn-icon">⚡</span> [ RUN SIMULATED INCIDENT ]
                 </button>
@@ -102,16 +105,18 @@
                                 <span class="net-val" id="core-net-recv">0 B/s</span>
                             </div>
                             <div class="net-stat">
-                                <span class="net-lbl">STATE:</span>
-                                <span class="net-val success">CONNECTED</span>
+                                <span class="net-lbl">AGENT STATE:</span>
+                                <span class="net-val success" id="core-agent-state">AWAITING AGENT</span>
                             </div>
                         </div>
 
                         <div class="diagnostic-box">
+                            <div class="diag-title">// DEVICE IDENTIFIER</div>
+                            <div class="diag-detail" id="diag-device-id">UNREGISTERED</div>
                             <div class="diag-title">// STORAGE ENGINE</div>
-                            <div class="diag-detail">SQLite Forensic Vault (blackbox.db)</div>
-                            <div class="diag-title">// LOGGING FREQUENCY</div>
-                            <div class="diag-detail">1.0 Seconds (Continuous)</div>
+                            <div class="diag-detail">SQLite Vault (5-Min Rolling Buffer)</div>
+                            <div class="diag-title">// SAMPLING &amp; OFFLINE SYNC</div>
+                            <div class="diag-detail" id="diag-sampling-rate">1.0s · Sync Queue: 0 pending</div>
                         </div>
                     </div>
 
@@ -132,7 +137,7 @@
                             </svg>
 
                             <div class="core-overlay-text">
-                                <div class="recording-badge">
+                                <div class="recording-badge" id="core-recording-badge">
                                     <span class="red-dot pulse">●</span> RECORDING
                                 </div>
                                 <div class="core-title-text">BLACK BOX CORE</div>
@@ -150,7 +155,7 @@
                         <div class="pulse-container shadow-box">
                             <div class="pulse-header">
                                 <span>SYSTEM PULSE // TELEMETRY WAVEFORM</span>
-                                <span class="pulse-rate">SAMPLING 1000ms</span>
+                                <span class="pulse-rate" id="pulse-sampling-rate">SAMPLING 1000ms</span>
                             </div>
                             <canvas id="canvas-system-pulse" width="600" height="90"></canvas>
                         </div>
@@ -195,12 +200,18 @@
                             <span class="icon">💻</span> FLIGHT RECORDER EVENT STREAM
                         </div>
                         <div class="stream-controls">
+                            <select id="stream-origin-filter" class="console-select">
+                                <option value="ALL">ALL ORIGINS</option>
+                                <option value="REAL">REAL TELEMETRY</option>
+                                <option value="SIMULATED">SIMULATED ONLY</option>
+                            </select>
                             <select id="stream-category-filter" class="console-select">
                                 <option value="ALL">ALL CATEGORIES</option>
                                 <option value="SYS.FAILURE">SYS.FAILURE</option>
                                 <option value="RESOURCE">RESOURCE</option>
                                 <option value="NETWORK">NETWORK</option>
                                 <option value="APPLICATION">APPLICATION</option>
+                                <option value="SYS.INIT">SYS.INIT</option>
                             </select>
                             <button class="console-btn" id="btn-stream-toggle">PAUSE AUTO-SCROLL</button>
                             <button class="console-btn" id="btn-stream-clear">CLEAR VIEW</button>
@@ -216,8 +227,22 @@
             <!-- SECTION 3: INCIDENTS ARCHIVE -->
             <section id="tab-incidents" class="tab-content">
                 <div class="incidents-archive-view shadow-box">
-                    <div class="panel-header">
-                        <span class="panel-icon">📁</span> RECORDED INCIDENTS LOGBOOK
+                    <div class="panel-header panel-header-flex">
+                        <span><span class="panel-icon">📁</span> RECORDED INCIDENTS LOGBOOK</span>
+                        <div class="stream-controls">
+                            <select id="incidents-origin-filter" class="console-select">
+                                <option value="ALL">ALL INCIDENTS</option>
+                                <option value="REAL">REAL ONLY</option>
+                                <option value="SIMULATED">SIMULATED ONLY</option>
+                            </select>
+                            <select id="incidents-verification-filter" class="console-select">
+                                <option value="ALL">ALL CLASSIFICATIONS</option>
+                                <option value="CONFIRMED">CONFIRMED FAILURE</option>
+                                <option value="OBSERVED">OBSERVED TERMINATION</option>
+                                <option value="SUSPECTED">SUSPECTED ANOMALY</option>
+                                <option value="SIMULATED">SIMULATED</option>
+                            </select>
+                        </div>
                     </div>
                     <div class="incidents-grid" id="incidents-archive-grid">
                         <!-- Incidents inserted dynamically -->
@@ -227,21 +252,41 @@
 
             <!-- SECTION 4: INCIDENT RECONSTRUCTION (TIME MACHINE MODE) -->
             <section id="tab-reconstruction" class="tab-content">
-                <div class="reconstruction-wrapper" id="reconstruction-container">
+                <!-- Empty state shown until an incident is selected -->
+                <div class="reconstruction-empty-state shadow-box" id="reconstruction-empty-state">
+                    <div class="panel-header">
+                        <span class="panel-icon">⏱</span> INCIDENT RECONSTRUCTION // NO INCIDENT SELECTED
+                    </div>
+                    <div class="recon-empty-body">
+                        <div class="recon-empty-title">NO INCIDENT LOADED FOR TIME MACHINE RECONSTRUCTION</div>
+                        <p class="recon-empty-desc">
+                            Select a recorded incident from the <strong>INCIDENTS</strong> logbook or the
+                            <strong>BLACK BOX CORE</strong> panel to inspect its 5-minute pre-incident telemetry,
+                            timeline events, active process snapshot, and observed event relationship map.
+                        </p>
+                        <div class="recon-empty-actions">
+                            <button class="console-btn" id="btn-empty-open-incidents">📁 OPEN INCIDENTS LOGBOOK</button>
+                            <button class="btn-simulation" id="btn-empty-run-simulation">⚡ [ RUN SIMULATED INCIDENT ]</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="reconstruction-wrapper" id="reconstruction-container" style="display: none;">
                     
                     <!-- Top Incident Header Banner -->
                     <div class="incident-reconstruction-header shadow-box">
                         <div class="header-main-info">
                             <div class="inc-badge-row">
-                                <span class="inc-id-badge" id="recon-incident-id">INCIDENT #0042</span>
-                                <span class="inc-severity-tag" id="recon-severity-tag">CRITICAL FAILURE</span>
+                                <span class="inc-id-badge" id="recon-incident-id">--</span>
+                                <span class="inc-severity-tag" id="recon-severity-tag">--</span>
+                                <span class="verification-tag SUSPECTED" id="recon-verification-tag" style="display:none;">--</span>
                                 <span class="simulation-tag" id="recon-sim-tag" style="display:none;">SIMULATION MODE</span>
                             </div>
-                            <h2 class="inc-title" id="recon-incident-title">APPLICATION FAILURE DETECTED</h2>
-                            <div class="inc-timestamp-str" id="recon-timestamp-str">TIMESTAMP: 20 SEP 2026 · 10:43:25</div>
+                            <h2 class="inc-title" id="recon-incident-title">NO INCIDENT LOADED</h2>
+                            <div class="inc-timestamp-str" id="recon-timestamp-str">TIMESTAMP: --</div>
                         </div>
                         <div class="header-action-group">
-                            <button class="btn-report-gen" id="btn-generate-report">
+                            <button class="btn-report-gen" id="btn-generate-report" disabled>
                                 📜 [ GENERATE BLACK BOX REPORT ]
                             </button>
                         </div>
@@ -354,21 +399,25 @@
                     </div>
                     <div class="sys-diag-grid">
                         <div class="diag-card">
-                            <h3>RECORDING SUBSYSTEM</h3>
-                            <p>Engine: Python psutil Background Recorder</p>
-                            <p>Sampling Rate: 1.0 Hz (1000ms)</p>
-                            <p>Storage Vault: SQLite3 (Local Only)</p>
+                            <h3>STANDALONE AGENT SUBSYSTEM</h3>
+                            <p>Agent Status: <strong id="sys-agent-status">AWAITING AGENT</strong></p>
+                            <p>Device ID: <strong id="sys-device-id">UNREGISTERED</strong></p>
+                            <p>Sampling Rate: <span id="sys-sampling-rate">1.0s</span></p>
+                            <p>Rolling Buffer: <span id="sys-buffer-info">0 samples / 300s</span></p>
                         </div>
                         <div class="diag-card">
                             <h3>ANOMALY DETECTION ENGINE</h3>
-                            <p>CPU High Threshold: 85.0%</p>
-                            <p>Memory Critical Threshold: 90.0%</p>
-                            <p>Failure Window Reconstruction: 300 Seconds</p>
+                            <p>Sustained Resource Detection: CPU / RAM / Disk</p>
+                            <p>Watched Processes: <span id="sys-watched-procs">None configured</span></p>
+                            <p>Restart &amp; Interruption Detection: Enabled</p>
+                            <p>Classification: CONFIRMED vs OBSERVED vs SUSPECTED vs SIMULATED</p>
                         </div>
                         <div class="diag-card">
-                            <h3>FORENSIC SECURITY</h3>
-                            <p>Network Transmission: Disabled (Local Loopback)</p>
-                            <p>Data Integrity: Immutable SQLite Log append-only</p>
+                            <h3>PRIVACY &amp; OFFLINE SYNC BUFFER</h3>
+                            <p>Cloud Transmission: Disabled (Phase 1 Local Outbox)</p>
+                            <p>Offline Sync Queue: <span id="sys-sync-pending">0 pending</span></p>
+                            <p>Privacy Guard: No credentials, keystrokes, cmdlines, or PII</p>
+                            <p>Real vs Simulated Data: Strictly Isolated</p>
                         </div>
                     </div>
                 </div>

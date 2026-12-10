@@ -1,0 +1,68 @@
+{% extends "cloud_base.html" %}
+{% block content %}
+<div id="settings-error" class="state-box error-state" style="display:none;"></div>
+
+<section class="cloud-two-col">
+    <!-- Free-Tier Storage Usage Overview -->
+    <div class="shadow-box">
+        <div class="panel-header">
+            <span class="panel-icon">🗄</span> FREE-TIER CLOUD STORAGE OVERVIEW
+        </div>
+        <div class="cloud-panel-body" id="storage-overview-body">
+            <div class="state-box loading-state">Counting cloud records...</div>
+        </div>
+    </div>
+
+    <!-- Configurable Retention Policy -->
+    <div class="shadow-box">
+        <div class="panel-header">
+            <span class="panel-icon">⚙</span> RETENTION &amp; FREE-TIER OPTIMIZATION
+        </div>
+        <div class="cloud-panel-body">
+            <p class="auth-helper-text" style="margin-bottom: 1rem;">
+                Local agents capture real 1-second telemetry into the 5-minute SQLite rolling buffer and upload clock-aligned ~1-minute aggregated batches to conserve Supabase Free-tier storage while preserving detailed 5-minute snapshots for incidents.
+            </p>
+            <form id="form-settings-retention" class="forensic-form">
+                <label class="forensic-label" for="set-telemetry-days">TELEMETRY BATCH RETENTION (1–90 DAYS)</label>
+                <input class="forensic-input" id="set-telemetry-days" type="number" min="1" max="90" value="{{ default_retention_days }}" required>
+
+                <label class="forensic-label" for="set-incident-days">INCIDENT &amp; 5-MIN SNAPSHOT RETENTION (7–365 DAYS)</label>
+                <input class="forensic-input" id="set-incident-days" type="number" min="7" max="365" value="90" required>
+
+                <button type="submit" class="btn-report-gen auth-submit-btn">
+                    [ SAVE POLICY &amp; PURGE EXPIRED RECORDS ]
+                </button>
+            </form>
+            <div id="settings-retention-result" style="margin-top: 0.9rem; display:none;"></div>
+        </div>
+    </div>
+</section>
+
+<section class="shadow-box" style="margin-top: 1.25rem;">
+    <div class="panel-header">
+        <span class="panel-icon">🔒</span> SYNCHRONIZATION &amp; PRIVACY GUARDRAILS
+    </div>
+    <div class="cloud-panel-body">
+        <div class="guardrail-grid">
+            <div class="diag-card">
+                <h3>OPT-IN CLOUD SYNC</h3>
+                <p>Local Agent Env Flag: <strong id="set-sync-enabled-val">--</strong></p>
+                <p>Default State: Disabled until explicitly enabled via <code>BLACKBOX_CLOUD_SYNC_ENABLED=1</code> or <code>--enable-cloud-sync</code>.</p>
+            </div>
+            <div class="diag-card">
+                <h3>PRIVACY BOUNDARIES</h3>
+                <p>Allowlisted Process Fields Only: <code>pid, name, status, cpu, mem</code>.</p>
+                <p>Blocked Everywhere: Passwords, tokens, command lines, environment variables, usernames, keystrokes, and simulated incidents.</p>
+            </div>
+            <div class="diag-card">
+                <h3>FREE-TIER POLLING BUDGET</h3>
+                <p>Dashboard Auto-Refresh: Every 60s (auto-pauses when browser tab is hidden).</p>
+                <p>Indexed Queries: Paginated PostgREST queries with server-side downsampling for 24h / 7d / retention views.</p>
+            </div>
+        </div>
+    </div>
+</section>
+{% endblock %}
+{% block page_scripts %}
+<script src="/static/js/cloud_settings.js"></script>
+{% endblock %}
