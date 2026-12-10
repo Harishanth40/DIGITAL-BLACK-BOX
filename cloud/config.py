@@ -70,6 +70,7 @@ class CloudConfig:
     trust_proxy_count: Optional[int] = None
     rate_limit_enabled: bool = True
     public_signup_enabled: Optional[bool] = None
+    billing_enforcement_mode: str = "beta_grandfather"
 
     def __post_init__(self) -> None:
         self.supabase_url = (self.supabase_url or "").strip().rstrip("/")
@@ -97,6 +98,8 @@ class CloudConfig:
             self.public_signup_enabled = not self.is_public_cloud
         else:
             self.public_signup_enabled = bool(self.public_signup_enabled)
+        b_mode = (self.billing_enforcement_mode or "beta_grandfather").strip().lower()
+        self.billing_enforcement_mode = "enforce" if b_mode == "enforce" else "beta_grandfather"
 
     @property
     def is_public_cloud(self) -> bool:
@@ -177,4 +180,5 @@ class CloudConfig:
             trust_proxy_count=trust_proxy_val,
             rate_limit_enabled=_is_truthy(rate_limit_raw),
             public_signup_enabled=public_signup_val,
+            billing_enforcement_mode=env.get("BILLING_ENFORCEMENT_MODE", "beta_grandfather"),
         )

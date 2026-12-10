@@ -636,6 +636,253 @@ body.public-site-body {
     color: var(--accent-cyan);
 }
 
+/* ---------------- Pricing Cards & Comparison Matrix ---------------- */
+.pricing-card {
+    border-color: var(--border-color);
+    padding: 1.5rem;
+}
+
+.pricing-card-featured {
+    border-color: var(--accent-amber);
+    box-shadow: 0 12px 32px rgba(245, 158, 11, 0.1);
+}
+
+.pricing-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+
+.pricing-plan-name {
+    font-size: 1.45rem;
+    color: var(--text-primary);
+    margin-top: 0.25rem;
+}
+
+.pricing-price {
+    display: flex;
+    align-items: baseline;
+    gap: 0.45rem;
+    padding: 0.4rem 0;
+}
+
+.pricing-amount {
+    font-family: var(--font-mono);
+    font-size: 1.95rem;
+    font-weight: 700;
+    color: var(--accent-amber);
+}
+
+.pricing-period {
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    color: var(--text-muted);
+}
+
+.pricing-tagline {
+    font-size: 0.88rem;
+    color: var(--text-secondary);
+}
+
+.pricing-quota-strip {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.55rem;
+    margin: 0.65rem 0;
+    padding: 0.7rem;
+    background: #0b0f14;
+    border: 1px solid var(--border-color);
+    font-family: var(--font-mono);
+}
+
+.pricing-quota-strip .lbl {
+    display: block;
+    font-size: 0.65rem;
+    color: var(--text-muted);
+}
+
+.pricing-quota-strip .val {
+    display: block;
+    font-size: 0.92rem;
+    font-weight: 700;
+    color: var(--accent-cyan);
+    margin-top: 0.15rem;
+}
+
+.pricing-cta {
+    margin-top: 1rem;
+}
+
+.pricing-btn-disabled {
+    width: 100%;
+    opacity: 0.75;
+    cursor: default;
+    border-color: var(--border-color);
+    color: var(--accent-amber);
+    background: rgba(245, 158, 11, 0.06);
+}
+
+.pricing-matrix-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+}
+
+.pricing-matrix-table th,
+.pricing-matrix-table td {
+    padding: 0.8rem 1rem;
+    border-bottom: 1px solid var(--border-color);
+    text-align: left;
+}
+
+.pricing-matrix-table thead th {
+    background: #0d1218;
+    color: var(--text-secondary);
+    font-size: 0.74rem;
+    letter-spacing: 0.8px;
+}
+
+.pricing-matrix-table td.mat-yes {
+    color: var(--accent-green);
+}
+
+.pricing-matrix-table td.mat-no {
+    color: var(--text-muted);
+}
+
+.billing-preview-btn.active {
+    border-color: var(--accent-cyan);
+    color: var(--accent-cyan);
+    background: rgba(0, 210, 255, 0.12);
+    box-shadow: 0 0 0 1px rgba(0, 210, 255, 0.25);
+}
+
+.billing-preview-btn:disabled {
+    opacity: 0.65;
+    cursor: wait;
+}
+
+.billing-preview-card {
+    border: 1px solid var(--border-highlight);
+    background: rgba(9, 14, 21, 0.82);
+    padding: 1rem 1.15rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+.billing-preview-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    border-bottom: 1px solid var(--border-color);
+    padding-bottom: 0.6rem;
+}
+
+.billing-preview-title {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 0.86rem;
+    letter-spacing: 0.6px;
+    color: var(--text-primary);
+    word-break: normal;
+    overflow-wrap: break-word;
+}
+
+.billing-preview-card .kv-row,
+#bill-features-list .kv-row {
+    align-items: flex-start;
+    gap: 0.6rem 1.1rem;
+    padding: 0.45rem 0;
+}
+
+.billing-preview-card .kv-k,
+#bill-features-list .kv-k {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    line-height: 1.45;
+}
+
+.billing-preview-card .kv-v,
+#bill-features-list .kv-v {
+    flex: 1 1 auto;
+    min-width: 0;
+    text-align: right;
+    word-break: normal;
+    overflow-wrap: break-word;
+    hyphens: none;
+    line-height: 1.45;
+}
+
+.billing-feature-tags {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.35rem;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.billing-feature-tag {
+    display: inline-block;
+    padding: 0.16rem 0.5rem;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    line-height: 1.35;
+    border: 1px solid var(--border-color);
+    background: rgba(255, 255, 255, 0.03);
+    word-break: normal;
+    overflow-wrap: break-word;
+    white-space: normal;
+    text-align: left;
+}
+
+.billing-feature-tag.gained {
+    color: var(--accent-green);
+    border-color: rgba(16, 185, 129, 0.45);
+    background: rgba(16, 185, 129, 0.08);
+}
+
+.billing-feature-tag.restricted {
+    color: var(--accent-amber);
+    border-color: rgba(245, 158, 11, 0.45);
+    background: rgba(245, 158, 11, 0.08);
+}
+
+.billing-preview-notes {
+    margin: 0;
+    padding-left: 1.1rem;
+    color: var(--text-secondary);
+    font-size: 0.82rem;
+    line-height: 1.5;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    word-break: normal;
+    overflow-wrap: break-word;
+}
+
+@media (max-width: 720px) {
+    .billing-preview-card .kv-row,
+    #bill-features-list .kv-row {
+        flex-direction: column;
+        gap: 0.25rem;
+    }
+
+    .billing-preview-card .kv-v,
+    #bill-features-list .kv-v {
+        text-align: left;
+    }
+
+    .billing-feature-tags {
+        justify-content: flex-start;
+    }
+}
+
 /* ---------------- Responsive Breakpoints ---------------- */
 @media (max-width: 980px) {
     .pub-hero-grid,

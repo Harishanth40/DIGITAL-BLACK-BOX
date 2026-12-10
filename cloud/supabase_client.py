@@ -273,6 +273,115 @@ class SupabaseClient:
             return rows[0]
         return None
 
+    # ------------------------------------------------------------------
+    # Phase 6A: Read-only RLS-scoped subscription & entitlement queries
+    # Gracefully fall back ONLY on explicit pre-migration missing-table
+    # errors (42P01 / PGRST205). All other errors raise so callers fail closed.
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _is_missing_phase6a_table_error(exc: SupabaseError) -> bool:
+        code = str(exc.error_code or "").upper()
+        msg = str(exc.message or "").lower()
+        if code in ("42P01", "PGRST205"):
+            return True
+        if exc.status_code == 404 and (
+            "schema cache" in msg
+            or "does not exist" in msg
+            or ("unhandled" in msg and "route" in msg)
+            or "could not find the table" in msg
+        ):
+            return True
+        if exc.status_code == 400 and "does not exist" in msg:
+            return True
+        return False
+
+    def list_subscription_plans(self, access_token: str) -> List[Dict[str, Any]]:
+        query = urllib.parse.urlencode(
+            {
+                "select": "plan_code,display_name,tagline,currency_code,price_monthly_minor,max_active_devices,telemetry_retention_days,incident_retention_days,max_incidents_per_device,cloud_time_machine_enabled,forensic_pdf_export_enabled,forensic_json_export_enabled,fleet_analytics_enabled,is_active,is_publicly_selectable,sort_order",
+                "is_active": "eq.true",
+                "order": "sort_order.asc",
+            }
+        )
+        url = f"{self.config.supabase_url}/rest/v1/subscription_plans?{query}"
+        try:
+            _, _, rows = self._request_json(
+                "GET", url, headers=self._auth_headers(access_token)
+            )
+            return rows if isinstance(rows, list) else []
+        except SupabaseError as exc:
+            if self._is_missing_phase6a_table_error(exc):
+                return []
+            raise
+
+    def get_user_subscription(
+        self, access_token: str, user_id: str
+    ) -> Optional[Dict[str, Any]]:
+        query = urllib.parse.urlencode(
+            {
+                "owner_id": f"eq.{user_id}",
+                "select": "owner_id,plan_code,status,beta_grandfathered,billing_provider,current_period_start,current_period_end,cancel_at_period_end,downgrade_target_plan_code,created_at,updated_at",
+                "limit": "1",
+            }
+        )
+        url = f"{self.config.supabase_url}/rest/v1/user_subscriptions?{query}"
+        try:
+            _, _, rows = self._request_json(
+                "GET", url, headers=self._auth_headers(access_token)
+            )
+            if isinstance(rows, list) and rows:
+                return rows[0]
+            return None
+        except SupabaseError as exc:
+            if self._is_missing_phase6a_table_error(exc):
+                return None
+            raise
+
+    def get_entitlement_override(
+        self, access_token: str, user_id: str
+    ) -> Optional[Dict[str, Any]]:
+        query = urllib.parse.urlencode(
+            {
+                "owner_id": f"eq.{user_id}",
+                "select": "owner_id,max_active_devices,telemetry_retention_days,incident_retention_days,max_incidents_per_device,cloud_time_machine_enabled,forensic_pdf_export_enabled,forensic_json_export_enabled,fleet_analytics_enabled,expires_at,updated_at",
+                "limit": "1",
+            }
+        )
+        url = f"{self.config.supabase_url}/rest/v1/subscription_entitlement_overrides?{query}"
+        try:
+            _, _, rows = self._request_json(
+                "GET", url, headers=self._auth_headers(access_token)
+            )
+            if isinstance(rows, list) and rows:
+                return rows[0]
+            return None
+        except SupabaseError as exc:
+            if self._is_missing_phase6a_table_error(exc):
+                return None
+            raise
+
+    def list_subscription_audit_logs(
+        self, access_token: str, limit: int = 20
+    ) -> List[Dict[str, Any]]:
+        query = urllib.parse.urlencode(
+            {
+                "select": "id,owner_id,actor_type,action,previous_plan_code,new_plan_code,previous_status,new_status,created_at",
+                "order": "created_at.desc",
+                "limit": str(max(1, min(100, int(limit)))),
+            }
+        )
+        url = f"{self.config.supabase_url}/rest/v1/subscription_audit_logs?{query}"
+        try:
+            _, _, rows = self._request_json(
+                "GET", url, headers=self._auth_headers(access_token)
+            )
+            return rows if isinstance(rows, list) else []
+        except SupabaseError as exc:
+            if self._is_missing_phase6a_table_error(exc):
+                return []
+            raise
+
     def update_profile_display_name(
         self, access_token: str, user_id: str, display_name: str
     ) -> Optional[Dict[str, Any]]:

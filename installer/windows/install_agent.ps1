@@ -277,39 +277,61 @@ Set-StrictMode -Version Latest
 
 `$InstallDir = "$ResolvedInstallDir"
 `$DataDir = "$ResolvedDataDir"
-`$env:BLACKBOX_DB_PATH = "$DbFile"
-`$env:BLACKBOX_IDENTITY_FILE = "$IdentityFile"
-`$env:BLACKBOX_DEVICE_CREDENTIAL_FILE = "$CredFile"
-`$env:BLACKBOX_SAMPLING_INTERVAL = "1.0"
-`$env:BLACKBOX_BUFFER_WINDOW_SECONDS = "300"
-`$env:BLACKBOX_CLOUD_SYNC_ENABLED = if (Test-Path "$CredFile") { "1" } else { "0" }
-`$env:PYTHONPATH = `$InstallDir
-
-Set-Location `$InstallDir
-`$ExePath = Join-Path `$InstallDir "DigitalBlackBoxAgent.exe"
-`$VenvPy = Join-Path `$InstallDir ".venv\Scripts\python.exe"
-`$FallbackPy = $FallbackPythonExpr
-
-if (Test-Path `$ExePath) {
-    if (`$AgentArgs -and `$AgentArgs.Count -gt 0) {
-        & `$ExePath run @AgentArgs
-    } else {
-        & `$ExePath run
-    }
-} elseif (Test-Path `$VenvPy) {
-    if (`$AgentArgs -and `$AgentArgs.Count -gt 0) {
-        & `$VenvPy -m agent @AgentArgs
-    } else {
-        & `$VenvPy -m agent
-    }
-} else {
-    if (`$AgentArgs -and `$AgentArgs.Count -gt 0) {
-        & `$FallbackPy -m agent @AgentArgs
-    } else {
-        & `$FallbackPy -m agent
-    }
+`$ScopedEnv = [ordered]@{
+    "BLACKBOX_DB_PATH"                = "$DbFile"
+    "BLACKBOX_IDENTITY_FILE"          = "$IdentityFile"
+    "BLACKBOX_DEVICE_CREDENTIAL_FILE" = "$CredFile"
+    "BLACKBOX_SAMPLING_INTERVAL"      = "1.0"
+    "BLACKBOX_BUFFER_WINDOW_SECONDS"  = "300"
+    "BLACKBOX_CLOUD_SYNC_ENABLED"     = if (Test-Path "$CredFile") { "1" } else { "0" }
+    "PYTHONPATH"                      = `$InstallDir
 }
-exit `$LASTEXITCODE
+
+# Snapshot caller environment & working directory so isolated runs NEVER leak
+# DB, credential, or PYTHONPATH overrides into the calling PowerShell session.
+`$SavedEnv = @{}
+foreach (`$k in `$ScopedEnv.Keys) {
+    `$SavedEnv[`$k] = [System.Environment]::GetEnvironmentVariable(`$k, "Process")
+}
+
+Push-Location `$InstallDir
+`$ExitCode = 0
+try {
+    foreach (`$k in `$ScopedEnv.Keys) {
+        [System.Environment]::SetEnvironmentVariable(`$k, `$ScopedEnv[`$k], "Process")
+    }
+
+    `$ExePath = Join-Path `$InstallDir "DigitalBlackBoxAgent.exe"
+    `$VenvPy = Join-Path `$InstallDir ".venv\Scripts\python.exe"
+    `$FallbackPy = $FallbackPythonExpr
+
+    if (Test-Path `$ExePath) {
+        if (`$AgentArgs -and `$AgentArgs.Count -gt 0) {
+            & `$ExePath run @AgentArgs
+        } else {
+            & `$ExePath run
+        }
+    } elseif (Test-Path `$VenvPy) {
+        if (`$AgentArgs -and `$AgentArgs.Count -gt 0) {
+            & `$VenvPy -m agent @AgentArgs
+        } else {
+            & `$VenvPy -m agent
+        }
+    } else {
+        if (`$AgentArgs -and `$AgentArgs.Count -gt 0) {
+            & `$FallbackPy -m agent @AgentArgs
+        } else {
+            & `$FallbackPy -m agent
+        }
+    }
+    `$ExitCode = `$LASTEXITCODE
+} finally {
+    foreach (`$k in `$SavedEnv.Keys) {
+        [System.Environment]::SetEnvironmentVariable(`$k, `$SavedEnv[`$k], "Process")
+    }
+    Pop-Location
+}
+exit `$ExitCode
 "@
 Set-Content -Path $RunScriptPath -Value $RunScriptBody -Encoding UTF8
 

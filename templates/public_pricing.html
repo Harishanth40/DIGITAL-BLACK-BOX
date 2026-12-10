@@ -1,0 +1,151 @@
+{% extends "public_base.html" %}
+{% set page_title = 'Subscription Plans & Pricing (Closed Beta)' %}
+
+{% block public_content %}
+<section class="pub-section">
+    <div class="pub-container">
+        <div class="pub-section-head">
+            <div class="pub-section-kicker">// SUBSCRIPTION ARCHITECTURE // CONFIGURABLE PLANS</div>
+            <h1>Transparent Plans Built for Forensic System Reliability</h1>
+            <p>
+                Choose the monitoring capacity and historical evidence retention window that fits your endpoints.
+                All tiers include multi-tenant PostgreSQL Row Level Security, revocable device keys, and non-sensitive
+                local 1 Hz rolling telemetry capture.
+            </p>
+        </div>
+
+        <div class="legal-draft-banner" role="note">
+            <strong>CLOSED BETA — PAID PLANS COMING SOON:</strong>
+            Digital Black Box is currently in invite-only Closed Beta. Paid plans (Pro and Business) are displayed for
+            transparent planning only—no payment methods are collected and no charges occur during Closed Beta. Existing
+            beta accounts retain complimentary beta access until an explicitly announced migration.
+        </div>
+
+        <div class="pub-card-grid-3 pricing-grid">
+            {% for plan in plans %}
+            <article class="pub-card pricing-card {% if plan.plan_code == 'PRO' %}pricing-card-featured{% endif %}">
+                <div class="pricing-card-head">
+                    <span class="pub-card-code">TIER // {{ plan.plan_code }}</span>
+                    {% if plan.coming_soon_in_beta %}
+                    <span class="demo-pill">COMING SOON</span>
+                    {% else %}
+                    <span class="pub-brand-tag">FREE TIER</span>
+                    {% endif %}
+                </div>
+                <h2 class="pricing-plan-name">{{ plan.display_name }}</h2>
+                <div class="pricing-price">
+                    <span class="pricing-amount">{{ plan.currency_symbol }}{{ plan.price_monthly }}</span>
+                    <span class="pricing-period">/ month ({{ plan.currency_code }})</span>
+                </div>
+                <p class="pricing-tagline">{{ plan.tagline }}</p>
+
+                <div class="pricing-quota-strip">
+                    <div>
+                        <span class="lbl">ACTIVE DEVICES</span>
+                        <span class="val">{{ plan.max_active_devices }}</span>
+                    </div>
+                    <div>
+                        <span class="lbl">TELEMETRY HISTORY</span>
+                        <span class="val">{{ plan.telemetry_retention_days }} days</span>
+                    </div>
+                </div>
+
+                <ul class="privacy-list collected" style="flex: 1;">
+                    {% for item in plan.highlights %}
+                    <li>{{ item }}</li>
+                    {% endfor %}
+                </ul>
+
+                <div class="pricing-cta">
+                    {% if plan.coming_soon_in_beta %}
+                    <span class="pub-btn pricing-btn-disabled" aria-disabled="true">COMING SOON (CLOSED BETA)</span>
+                    {% elif cloud_authenticated %}
+                    <a href="/cloud/billing" class="pub-btn pub-btn-cyan" style="width:100%;">VIEW IN BILLING CONSOLE</a>
+                    {% elif public_signup_enabled %}
+                    <a href="/auth/register" class="pub-btn pub-btn-primary" style="width:100%;">GET STARTED FREE</a>
+                    {% else %}
+                    <a href="/auth/login" class="pub-btn pub-btn-primary" style="width:100%;">OPERATOR SIGN IN (CLOSED BETA)</a>
+                    {% endif %}
+                </div>
+            </article>
+            {% endfor %}
+        </div>
+    </div>
+</section>
+
+<section class="pub-section pub-section-alt">
+    <div class="pub-container">
+        <div class="pub-section-head">
+            <div class="pub-section-kicker">// CAPABILITY MATRIX</div>
+            <h2>Plan Quotas &amp; Forensic Feature Comparison</h2>
+            <p>
+                Plan limits are enforced server-side and at the database pairing boundary. Downgrading a plan never
+                silently deletes your existing devices, telemetry, or incident snapshots.
+            </p>
+        </div>
+
+        <div class="pub-card" style="padding: 0; overflow-x: auto;">
+            <table class="pricing-matrix-table">
+                <thead>
+                    <tr>
+                        <th>CAPABILITY</th>
+                        {% for plan in plans %}
+                        <th>{{ plan.display_name|upper }} ({{ plan.currency_symbol }}{{ plan.price_monthly }}/mo)</th>
+                        {% endfor %}
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td>Active Monitored Devices</td>
+                        {% for plan in plans %}<td><strong>{{ plan.max_active_devices }}</strong></td>{% endfor %}
+                    </tr>
+                    <tr>
+                        <td>Cloud Telemetry History</td>
+                        {% for plan in plans %}<td><strong>{{ plan.telemetry_retention_days }} days</strong></td>{% endfor %}
+                    </tr>
+                    <tr>
+                        <td>Incident &amp; Snapshot Retention Cap</td>
+                        {% for plan in plans %}<td>{{ plan.incident_retention_days }} days (max {{ plan.max_incidents_per_device }}/device)</td>{% endfor %}
+                    </tr>
+                    <tr>
+                        <td>Live Monitoring &amp; Incident Summaries</td>
+                        {% for plan in plans %}<td class="mat-yes">INCLUDED</td>{% endfor %}
+                    </tr>
+                    <tr>
+                        <td>Full 5-Minute Cloud Time Machine</td>
+                        {% for plan in plans %}
+                        <td class="{% if plan.cloud_time_machine_enabled %}mat-yes{% else %}mat-no{% endif %}">
+                            {% if plan.cloud_time_machine_enabled %}INCLUDED{% else %}PRO / BUSINESS{% endif %}
+                        </td>
+                        {% endfor %}
+                    </tr>
+                    <tr>
+                        <td>Forensic PDF &amp; JSON Report Exports</td>
+                        {% for plan in plans %}
+                        <td class="{% if plan.forensic_pdf_export_enabled %}mat-yes{% else %}mat-no{% endif %}">
+                            {% if plan.forensic_pdf_export_enabled %}INCLUDED{% else %}PRO / BUSINESS{% endif %}
+                        </td>
+                        {% endfor %}
+                    </tr>
+                    <tr>
+                        <td>Fleet Analytics &amp; Extended History</td>
+                        {% for plan in plans %}
+                        <td class="{% if plan.fleet_analytics_enabled %}mat-yes{% else %}mat-no{% endif %}">
+                            {% if plan.fleet_analytics_enabled %}INCLUDED{% else %}BUSINESS{% endif %}
+                        </td>
+                        {% endfor %}
+                    </tr>
+                    <tr>
+                        <td>Multi-Tenant RLS &amp; Revocable Device Keys</td>
+                        {% for plan in plans %}<td class="mat-yes">INCLUDED</td>{% endfor %}
+                    </tr>
+                    <tr>
+                        <td>Downgrade Data Protection</td>
+                        {% for plan in plans %}<td class="mat-yes">NO SILENT DELETION</td>{% endfor %}
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+</section>
+{% endblock %}

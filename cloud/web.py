@@ -43,11 +43,30 @@ from cloud.security import (
     build_windows_agent_bundle,
     is_safe_relative_redirect,
 )
+from cloud.subscriptions import (
+    build_plan_change_preview,
+    clamp_time_range_days_for_plan,
+    estimate_plan_storage_and_capacity,
+    load_plan_catalog,
+    ordered_plans,
+    resolve_user_entitlements,
+)
 from cloud.supabase_client import SupabaseClient, SupabaseError
 
 SESSION_KEY = "cloud_auth"
 CSRF_KEY = "csrf_token"
 AGENT_BUNDLE_VERSION = "2.1.1"
+_FORBIDDEN_SELF_MUTATION_FIELDS = frozenset(
+    {
+        "plan_code",
+        "subscription_status",
+        "status",
+        "beta_grandfathered",
+        "max_active_devices",
+        "entitlements",
+        "billing_provider",
+    }
+)
 
 
 def get_csrf_token() -> str:
@@ -260,6 +279,15 @@ def create_cloud_blueprint() -> Blueprint:
     @bp.route("/terms", methods=["GET"])
     def public_terms_page():
         return render_template("public_terms.html", active_public_nav="terms")
+
+    @bp.route("/pricing", methods=["GET"])
+    def public_pricing_page():
+        catalog = load_plan_catalog()
+        return render_template(
+            "public_pricing.html",
+            active_public_nav="pricing",
+            plans=ordered_plans(catalog),
+        )
 
     # ------------------------------------------------------------------
     # Authentication Pages (Supabase Auth)
@@ -706,6 +734,115 @@ def create_cloud_blueprint() -> Blueprint:
             page_title="Account & Security",
         )
 
+    def _resolve_account_entitlements(
+        token: str,
+        user_id: str,
+        devices: Optional[List[Dict[str, Any]]] = None,
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        """
+        Server-side authoritative entitlement resolution using RLS-scoped queries.
+        Returns (entitlement_dict, plan_catalog_dict).
+        """
+        client = _get_client()
+        db_plans = client.list_subscription_plans(token)
+        catalog = load_plan_catalog(db_plan_rows=db_plans)
+        sub_row = client.get_user_subscription(token, user_id)
+        override_row = client.get_entitlement_override(token, user_id)
+        dev_rows = devices if devices is not None else client.list_devices(token)
+        active_cnt = sum(1 for d in dev_rows if str(d.get("status") or "").upper() == "ACTIVE")
+        revoked_cnt = sum(1 for d in dev_rows if str(d.get("status") or "").upper() == "REVOKED")
+        entitlement = resolve_user_entitlements(
+            subscription_row=sub_row,
+            active_device_count=active_cnt,
+            revoked_device_count=revoked_cnt,
+            override_row=override_row,
+            catalog=catalog,
+            enforcement_mode=client.config.billing_enforcement_mode,
+            phase6a_tables_deployed=bool(db_plans),
+        )
+        return entitlement, catalog
+
+    @bp.route("/cloud/billing", methods=["GET"])
+    @cloud_login_required(api=False)
+    def cloud_billing_page():
+        auth_session = get_valid_cloud_session()
+        assert auth_session is not None
+        return render_template(
+            "cloud_billing.html",
+            user=auth_session["user"],
+            active_nav="billing",
+            page_title="Billing & Plan",
+            plans=ordered_plans(load_plan_catalog()),
+        )
+
+    @bp.route("/api/cloud/billing", methods=["GET"])
+    @cloud_login_required(api=True)
+    def api_cloud_billing():
+        auth_session = get_valid_cloud_session()
+        assert auth_session is not None
+        token = auth_session["access_token"]
+        user_id = auth_session["user"]["id"]
+        client = _get_client()
+        try:
+            devices = client.list_devices(token)
+            entitlement, catalog = _resolve_account_entitlements(token, user_id, devices=devices)
+            audit_logs = client.list_subscription_audit_logs(token, limit=15)
+            cur_plan = catalog.get(entitlement["plan_code"], catalog["FREE"])
+            capacity_est = estimate_plan_storage_and_capacity(cur_plan)
+            return jsonify(
+                {
+                    "is_mock_billing": True,
+                    "payments_enabled": False,
+                    "mock_notice": "Closed Beta — Mock billing preview only. No payment methods are stored and no charges are collected.",
+                    "entitlement": entitlement,
+                    "plans": ordered_plans(catalog),
+                    "capacity_estimate": capacity_est,
+                    "mock_invoices": [],
+                    "audit_logs": audit_logs,
+                }
+            )
+        except SupabaseError as exc:
+            return jsonify({"error": exc.message}), exc.status_code
+
+    @bp.route("/api/cloud/billing/preview-change", methods=["POST"])
+    @cloud_login_required(api=True)
+    def api_cloud_billing_preview_change():
+        if not _validate_csrf():
+            return jsonify({"error": "Invalid CSRF token."}), 400
+        auth_session = get_valid_cloud_session()
+        assert auth_session is not None
+        raw_json = request.get_json(silent=True)
+        body = raw_json if isinstance(raw_json, dict) else {}
+        raw_target = body.get("target_plan_code")
+        if raw_target is None and request.form:
+            raw_target = request.form.get("target_plan_code")
+        target_plan = str(raw_target or "").strip().upper()
+        if not target_plan:
+            return jsonify({"error": "target_plan_code is required."}), 400
+        try:
+            entitlement, catalog = _resolve_account_entitlements(
+                auth_session["access_token"], auth_session["user"]["id"]
+            )
+            preview = build_plan_change_preview(entitlement, target_plan, catalog=catalog)
+            return jsonify(preview)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        except SupabaseError as exc:
+            return jsonify({"error": exc.message}), exc.status_code
+
+    @bp.route("/api/cloud/billing/subscription", methods=["POST", "PUT", "PATCH", "DELETE"])
+    @cloud_login_required(api=True)
+    def api_cloud_billing_subscription_blocked():
+        return (
+            jsonify(
+                {
+                    "error": "Direct subscription or entitlement modification by customer clients is forbidden.",
+                    "error_code": "SUBSCRIPTION_SELF_MUTATION_FORBIDDEN",
+                }
+            ),
+            403,
+        )
+
     @bp.route("/cloud/onboarding", methods=["GET"])
     @cloud_login_required(api=False)
     def cloud_onboarding_page():
@@ -785,6 +922,16 @@ def create_cloud_blueprint() -> Blueprint:
         auth_session = get_valid_cloud_session()
         assert auth_session is not None
         body = request.get_json(silent=True) or {}
+        if any(k in body for k in _FORBIDDEN_SELF_MUTATION_FIELDS):
+            return (
+                jsonify(
+                    {
+                        "error": "Subscription plan, status, and entitlement fields cannot be modified from account settings.",
+                        "error_code": "SUBSCRIPTION_TAMPERING_REJECTED",
+                    }
+                ),
+                403,
+            )
         display_name = str(body.get("display_name") or "").strip()[:120]
         try:
             updated = _get_client().update_profile_display_name(
@@ -978,6 +1125,28 @@ def create_cloud_blueprint() -> Blueprint:
         ttl = max(1, min(30, int(body.get("ttl_minutes") or 10)))
         target_device_id = body.get("target_device_id")
         try:
+            # Phase 6A: Enforce active-device quota server-side on new device enrollments
+            if not target_device_id:
+                entitlement, _ = _resolve_account_entitlements(
+                    auth_session["access_token"], auth_session["user"]["id"]
+                )
+                if not entitlement["usage"]["can_enroll_new_device"]:
+                    return (
+                        jsonify(
+                            {
+                                "error": (
+                                    f"Active device limit reached ({entitlement['usage']['active_devices']}/"
+                                    f"{entitlement['usage']['max_active_devices']} on {entitlement['plan_name']} plan). "
+                                    "Revoke an unused device or upgrade your plan to add another workstation."
+                                ),
+                                "error_code": "DEVICE_QUOTA_EXCEEDED",
+                                "plan_code": entitlement["plan_code"],
+                                "active_devices": entitlement["usage"]["active_devices"],
+                                "max_active_devices": entitlement["usage"]["max_active_devices"],
+                            }
+                        ),
+                        403,
+                    )
             result = _get_client().create_pairing_code(
                 access_token=auth_session["access_token"],
                 label=label,
@@ -1135,15 +1304,18 @@ def create_cloud_blueprint() -> Blueprint:
         auth_session = get_valid_cloud_session()
         assert auth_session is not None
         token = auth_session["access_token"]
+        user_id = auth_session["user"]["id"]
         try:
             loaded = _load_owned_incident_reconstruction(token, incident_id)
             if not loaded:
                 return jsonify({"error": "Incident not found."}), 404
             detail, reconstruction = loaded
+            entitlement, _ = _resolve_account_entitlements(token, user_id)
+            tm_allowed = bool(entitlement["features"]["cloud_time_machine"])
+            pdf_allowed = bool(entitlement["features"]["forensic_pdf_export"])
+            json_allowed = bool(entitlement["features"]["forensic_json_export"])
+
             safe_snapshot = strip_sensitive_fields(detail.get("snapshot") or {})
-            # Align snapshot view with canonical normalized evidence (PID 0 excluded, canonical offsets)
-            safe_snapshot["telemetry_series"] = reconstruction["telemetry_series"]
-            safe_snapshot["relationship_map"] = reconstruction["relationship_map"]
             safe_snapshot["window_seconds"] = reconstruction["window"]["window_seconds"]
             safe_snapshot["sample_count"] = reconstruction["coverage"]["recorded_samples"]
             if reconstruction["snapshot_meta"].get("cpu_peak") is not None:
@@ -1152,6 +1324,20 @@ def create_cloud_blueprint() -> Blueprint:
                 safe_snapshot["memory_peak"] = reconstruction["snapshot_meta"]["memory_peak"]
             if reconstruction["snapshot_meta"].get("disk_peak") is not None:
                 safe_snapshot["disk_peak"] = reconstruction["snapshot_meta"]["disk_peak"]
+
+            if tm_allowed:
+                safe_snapshot["telemetry_series"] = reconstruction["telemetry_series"]
+                safe_snapshot["relationship_map"] = reconstruction["relationship_map"]
+                recon_payload = reconstruction
+            else:
+                # FREE plan: preserve basic incident summary metadata while locking 5-minute Time Machine playback
+                safe_snapshot["telemetry_series"] = []
+                safe_snapshot["relationship_map"] = {"nodes": [], "edges": []}
+                recon_payload = dict(reconstruction)
+                recon_payload["telemetry_series"] = []
+                recon_payload["relationship_map"] = {"nodes": [], "edges": []}
+                recon_payload["time_machine_locked"] = True
+
             return jsonify(
                 {
                     "reconstruction_engine_version": reconstruction.get("engine_version", "4.2"),
@@ -1161,10 +1347,18 @@ def create_cloud_blueprint() -> Blueprint:
                     "device": reconstruction["device"],
                     "device_label": reconstruction["device"]["label"],
                     "timestamps": reconstruction["timestamps"],
-                    "reconstruction": reconstruction,
+                    "reconstruction": recon_payload,
+                    "entitlement": {
+                        "plan_code": entitlement["plan_code"],
+                        "cloud_time_machine": tm_allowed,
+                        "forensic_pdf_export": pdf_allowed,
+                        "forensic_json_export": json_allowed,
+                        "time_machine_locked": not tm_allowed,
+                        "upgrade_required_plan": None if tm_allowed else "PRO",
+                    },
                     "report_urls": {
-                        "json": f"/api/cloud/incidents/{incident_id}/report.json",
-                        "pdf": f"/api/cloud/incidents/{incident_id}/report.pdf",
+                        "json": f"/api/cloud/incidents/{incident_id}/report.json" if json_allowed else None,
+                        "pdf": f"/api/cloud/incidents/{incident_id}/report.pdf" if pdf_allowed else None,
                     },
                 }
             )
@@ -1177,7 +1371,22 @@ def create_cloud_blueprint() -> Blueprint:
         auth_session = get_valid_cloud_session()
         assert auth_session is not None
         token = auth_session["access_token"]
+        user_id = auth_session["user"]["id"]
         try:
+            entitlement, _ = _resolve_account_entitlements(token, user_id)
+            if not entitlement["features"]["forensic_json_export"]:
+                return (
+                    jsonify(
+                        {
+                            "error": "Forensic JSON report export requires Pro or Business plan.",
+                            "error_code": "FEATURE_LOCKED",
+                            "feature": "forensic_json_export",
+                            "plan_code": entitlement["plan_code"],
+                            "required_plan": "PRO",
+                        }
+                    ),
+                    403,
+                )
             loaded = _load_owned_incident_reconstruction(token, incident_id)
             if not loaded:
                 return jsonify({"error": "Incident not found."}), 404
@@ -1197,7 +1406,22 @@ def create_cloud_blueprint() -> Blueprint:
         auth_session = get_valid_cloud_session()
         assert auth_session is not None
         token = auth_session["access_token"]
+        user_id = auth_session["user"]["id"]
         try:
+            entitlement, _ = _resolve_account_entitlements(token, user_id)
+            if not entitlement["features"]["forensic_pdf_export"]:
+                return (
+                    jsonify(
+                        {
+                            "error": "Forensic PDF report export requires Pro or Business plan.",
+                            "error_code": "FEATURE_LOCKED",
+                            "feature": "forensic_pdf_export",
+                            "plan_code": entitlement["plan_code"],
+                            "required_plan": "PRO",
+                        }
+                    ),
+                    403,
+                )
             loaded = _load_owned_incident_reconstruction(token, incident_id)
             if not loaded:
                 return jsonify({"error": "Incident not found."}), 404
@@ -1228,14 +1452,20 @@ def create_cloud_blueprint() -> Blueprint:
         offset = (page - 1) * page_size
 
         try:
-            retention_days = client.config.retention_days
+            entitlement, _ = _resolve_account_entitlements(token, auth_session["user"]["id"])
+            plan_max_days = int(entitlement["limits"]["telemetry_retention_days"])
+            retention_days = min(client.config.retention_days, plan_max_days)
             if range_key.lower() == "retention":
                 prof = client.get_profile(token, auth_session["user"]["id"])
                 if prof and prof.get("retention_days"):
-                    retention_days = int(prof["retention_days"])
+                    retention_days = min(int(prof["retention_days"]), plan_max_days)
 
+            range_clamped = False
             if range_key:
-                tr = resolve_time_range(range_key, retention_days=retention_days)
+                effective_key, clamped_days, range_clamped = clamp_time_range_days_for_plan(
+                    range_key, entitlement
+                )
+                tr = resolve_time_range(effective_key, retention_days=min(retention_days, clamped_days))
                 since_iso = tr["since_iso"]
                 bucket_seconds = tr["bucket_seconds"]
                 chart_limit = tr["query_limit"]
@@ -1280,6 +1510,8 @@ def create_cloud_blueprint() -> Blueprint:
                         "label": tr["label"] if range_key else "Recent Batches",
                         "since_iso": since_iso,
                         "bucket_seconds": bucket_seconds,
+                        "plan_retention_days": plan_max_days,
+                        "range_clamped": range_clamped,
                     },
                     "pagination": _pagination_meta(page, page_size, total_count),
                 }
@@ -1330,11 +1562,21 @@ def create_cloud_blueprint() -> Blueprint:
             7, min(365, int(body.get("incident_retention_days") or 90))
         )
         try:
+            entitlement, _ = _resolve_account_entitlements(
+                auth_session["access_token"], auth_session["user"]["id"]
+            )
+            retention_days = min(
+                retention_days, int(entitlement["limits"]["telemetry_retention_days"])
+            )
+            incident_retention_days = min(
+                incident_retention_days, int(entitlement["limits"]["incident_retention_days"])
+            )
             result = _get_client().enforce_retention(
                 access_token=auth_session["access_token"],
                 retention_days=retention_days,
                 incident_retention_days=incident_retention_days,
             )
+            result["plan_code"] = entitlement["plan_code"]
             return jsonify(result)
         except SupabaseError as exc:
             return jsonify({"error": exc.message}), exc.status_code

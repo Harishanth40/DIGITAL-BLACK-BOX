@@ -138,15 +138,25 @@ const CloudCore = {
     async apiFetch(url, opts = {}) {
         const method = (opts.method || 'GET').toUpperCase();
         const headers = Object.assign({ Accept: 'application/json' }, opts.headers || {});
+        const fetchOpts = Object.assign({}, opts, { method, headers });
         if (method !== 'GET' && method !== 'HEAD') {
-            headers['X-CSRF-Token'] = this.csrfToken;
-            if (opts.body && typeof opts.body === 'object' && !(opts.body instanceof FormData)) {
+            headers['X-CSRF-Token'] = this.csrfToken || document.body?.dataset?.csrf || '';
+            if (fetchOpts.body && typeof fetchOpts.body === 'object' && !(fetchOpts.body instanceof FormData)) {
                 headers['Content-Type'] = 'application/json';
-                opts.body = JSON.stringify(opts.body);
+                fetchOpts.body = JSON.stringify(fetchOpts.body);
+            } else if (
+                typeof fetchOpts.body === 'string' &&
+                !headers['Content-Type'] &&
+                !headers['content-type']
+            ) {
+                const trimmed = fetchOpts.body.trim();
+                if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+                    headers['Content-Type'] = 'application/json';
+                }
             }
         }
         try {
-            const res = await fetch(url, Object.assign({}, opts, { method, headers }));
+            const res = await fetch(url, fetchOpts);
             this.setOfflineBanner(false);
             if (res.status === 401) {
                 window.location.href = `/auth/login?next=${encodeURIComponent(window.location.pathname)}`;

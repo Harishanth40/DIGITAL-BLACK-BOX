@@ -55,9 +55,12 @@ forensic_report_*.json
 .env.*
 !.env.example
 
-# Supabase local CLI artifacts
+# Supabase local CLI artifacts & manual staging/production/review SQL bundles
 supabase/.temp/
 supabase/.branches/
+staging_*.sql
+prod_*.sql
+*_deploy_review.sql
 
 # IDE & OS files
 .vscode/

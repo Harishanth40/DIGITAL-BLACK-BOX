@@ -1,0 +1,126 @@
+{% extends "cloud_base.html" %}
+{% block content %}
+<div id="billing-error" class="state-box error-state" style="display:none;"></div>
+
+<div class="legal-draft-banner" role="note" style="margin-bottom: 1.2rem;">
+    <strong>MOCK BILLING PREVIEW // CLOSED BETA MODE:</strong>
+    No payment provider is connected, no payment methods are stored, and no charges are collected.
+    Upgrade and downgrade previews below simulate entitlement and quota impacts without modifying your account.
+</div>
+
+<div id="billing-over-quota-banner" class="forensic-alert error" style="display:none; margin-bottom: 1.1rem;" role="alert"></div>
+
+<!-- Plan & Usage KPI Strip -->
+<section class="kpi-section">
+    <div class="kpi-grid kpi-grid-4">
+        <div class="kpi-card shadow-box">
+            <div class="kpi-lbl">CURRENT PLAN</div>
+            <div class="kpi-val" id="bill-plan-name">--</div>
+            <div class="kpi-sub" id="bill-plan-price">Loading...</div>
+        </div>
+        <div class="kpi-card shadow-box">
+            <div class="kpi-lbl">SUBSCRIPTION STATUS</div>
+            <div class="kpi-val" id="bill-plan-status">--</div>
+            <div class="kpi-sub" id="bill-plan-source">Mock / Beta mode</div>
+        </div>
+        <div class="kpi-card shadow-box">
+            <div class="kpi-lbl">ACTIVE DEVICE QUOTA</div>
+            <div class="kpi-val" id="bill-device-usage">-- / --</div>
+            <div class="kpi-sub" id="bill-device-slots">Checking active devices...</div>
+        </div>
+        <div class="kpi-card shadow-box">
+            <div class="kpi-lbl">TELEMETRY HISTORY WINDOW</div>
+            <div class="kpi-val" id="bill-retention-days">-- days</div>
+            <div class="kpi-sub" id="bill-incident-cap">Incident retention cap</div>
+        </div>
+    </div>
+</section>
+
+<!-- Device Usage Bar & Feature Entitlements -->
+<section class="cloud-two-col">
+    <div class="shadow-box">
+        <div class="panel-header panel-header-flex">
+            <span><span class="panel-icon">▤</span> ENTITLED FEATURES &amp; DEVICE QUOTA</span>
+            <span class="demo-pill">SERVER-ENFORCED</span>
+        </div>
+        <div class="cloud-panel-body">
+            <div style="margin-bottom: 1rem;">
+                <div class="metric-label" style="display:flex; justify-content:space-between; font-family:var(--font-mono); font-size:0.78rem; margin-bottom:0.35rem;">
+                    <span>ACTIVE DEVICE UTILIZATION</span>
+                    <span id="bill-usage-pct">0%</span>
+                </div>
+                <div class="meter-bar-track">
+                    <div class="meter-bar-fill" id="bill-usage-bar" style="width:0%;"></div>
+                </div>
+            </div>
+            <div id="bill-features-list" class="kv-list">
+                <div class="state-box loading-state">Loading active entitlements...</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Upgrade / Downgrade Simulation Preview -->
+    <div class="shadow-box">
+        <div class="panel-header panel-header-flex">
+            <span><span class="panel-icon">⇄</span> UPGRADE &amp; DOWNGRADE IMPACT PREVIEW</span>
+            <span class="pub-brand-tag">SIMULATION ONLY</span>
+        </div>
+        <div class="cloud-panel-body">
+            <p style="font-size: 0.86rem; color: var(--text-secondary); margin-bottom: 0.9rem;">
+                Select any plan below to inspect how active device limits, telemetry history windows, and forensic
+                features would change. No data is deleted and your active subscription is not altered.
+            </p>
+            <div class="billing-preview-buttons" id="bill-preview-buttons" data-preview-endpoint="/api/cloud/billing/preview-change" style="display:flex; flex-wrap:wrap; gap:0.55rem; margin-bottom:1rem;">
+                {% for plan in plans %}
+                <button
+                    type="button"
+                    id="btn-preview-plan-{{ plan.plan_code|lower }}"
+                    class="pub-btn billing-preview-btn"
+                    data-plan-code="{{ plan.plan_code }}"
+                    aria-pressed="false"
+                >
+                    PREVIEW {{ plan.display_name|upper }} ({{ plan.currency_symbol }}{{ plan.price_monthly }}/mo)
+                </button>
+                {% endfor %}
+            </div>
+            <div id="bill-preview-result" aria-live="polite">
+                <div class="state-box empty-state">Select a plan above to simulate upgrade or downgrade impacts.</div>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- Mock Billing Summary & Audit Trail -->
+<section class="cloud-two-col" style="margin-top: 1.25rem;">
+    <div class="shadow-box">
+        <div class="panel-header panel-header-flex">
+            <span><span class="panel-icon">🧾</span> MOCK BILLING &amp; INVOICES</span>
+            <span class="demo-pill">MOCK DATA ONLY</span>
+        </div>
+        <div class="cloud-panel-body">
+            <div class="kv-list" id="bill-mock-meta">
+                <div class="kv-row"><span class="kv-k">PAYMENT GATEWAY:</span><span class="kv-v">DISABLED (PHASE 6A FOUNDATION)</span></div>
+                <div class="kv-row"><span class="kv-k">CURRENT CHARGES:</span><span class="kv-v">₹0 (CLOSED BETA)</span></div>
+                <div class="kv-row"><span class="kv-k">EST. STORAGE / DEVICE:</span><span class="kv-v" id="bill-storage-est">--</span></div>
+            </div>
+            <div class="state-box empty-state" style="margin-top: 0.9rem;">
+                No real invoices exist. Real billing checkout is intentionally disabled during Closed Beta.
+            </div>
+        </div>
+    </div>
+
+    <div class="shadow-box">
+        <div class="panel-header panel-header-flex">
+            <span><span class="panel-icon">🛡</span> SUBSCRIPTION AUDIT LOG</span>
+            <span class="panel-sub-note">Immutable server-managed trail</span>
+        </div>
+        <div class="cloud-panel-body" id="bill-audit-body">
+            <div class="state-box loading-state">Loading subscription audit records...</div>
+        </div>
+    </div>
+</section>
+{% endblock %}
+
+{% block page_scripts %}
+<script src="/static/js/cloud_billing.js?v=6.2"></script>
+{% endblock %}

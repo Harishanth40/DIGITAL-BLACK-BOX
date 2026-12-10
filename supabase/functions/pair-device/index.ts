@@ -125,6 +125,15 @@ Deno.serve(async (req: Request) => {
         403,
       );
     }
+    if (errMsg.includes("DEVICE_QUOTA_EXCEEDED")) {
+      return jsonResponse(
+        {
+          error: "Active device limit reached for your subscription plan. Revoke an unused device or upgrade your plan.",
+          error_code: "DEVICE_QUOTA_EXCEEDED",
+        },
+        403,
+      );
+    }
     if (errMsg.includes("TARGET_DEVICE_NOT_FOUND")) {
       return jsonResponse({ error: "Target device not found." }, 404);
     }

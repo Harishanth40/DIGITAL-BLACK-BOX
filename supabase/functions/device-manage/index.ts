@@ -12,6 +12,18 @@ import {
   sha256Hex,
 } from "../_shared/security.ts";
 
+function isMissingEntitlementRpcError(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  const code = String(err.code || "").trim().toUpperCase();
+  const msg = String(err.message || "").toLowerCase();
+  return (
+    code === "42883" ||
+    code === "PGRST202" ||
+    msg.includes("could not find the function") ||
+    (msg.includes("get_effective_entitlements") && msg.includes("does not exist"))
+  );
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method !== "POST") {
     return jsonResponse({ error: "Method not allowed." }, 405);
@@ -75,6 +87,54 @@ Deno.serve(async (req: Request) => {
           { error: "Revoked devices cannot be paired or reactivated." },
           403,
         );
+      }
+    } else {
+      // Phase 6A: Fail-closed active-device quota enforcement before issuing a new enrollment code.
+      // Gracefully skips ONLY when Phase 6A RPC is not yet deployed on a pre-6A DB;
+      // any other entitlement lookup failure returns 503 so errors can never bypass quotas.
+      const { data: entRows, error: entErr } = await admin.rpc(
+        "get_effective_entitlements",
+        { p_owner_id: userId },
+      );
+      if (entErr) {
+        if (!isMissingEntitlementRpcError(entErr)) {
+          return jsonResponse(
+            {
+              error: "Unable to verify subscription device quota. Please retry shortly.",
+              error_code: "ENTITLEMENT_LOOKUP_FAILED",
+            },
+            503,
+          );
+        }
+      } else if (!Array.isArray(entRows) || entRows.length === 0) {
+        return jsonResponse(
+          {
+            error: "Unable to resolve account entitlements. New device enrollment is paused.",
+            error_code: "ENTITLEMENT_LOOKUP_FAILED",
+          },
+          503,
+        );
+      } else {
+        const ent = entRows[0] as {
+          active_device_count: number;
+          max_active_devices: number;
+          plan_code: string;
+        };
+        if (
+          !Number.isFinite(Number(ent.max_active_devices)) ||
+          Number(ent.active_device_count) >= Number(ent.max_active_devices)
+        ) {
+          return jsonResponse(
+            {
+              error: `Active device limit reached (${ent.active_device_count}/${ent.max_active_devices} on ${ent.plan_code} plan). Revoke an unused device or upgrade your plan.`,
+              error_code: "DEVICE_QUOTA_EXCEEDED",
+              plan_code: ent.plan_code,
+              active_device_count: Number(ent.active_device_count),
+              max_active_devices: Number(ent.max_active_devices),
+            },
+            403,
+          );
+        }
       }
     }
 
@@ -284,11 +344,46 @@ Deno.serve(async (req: Request) => {
   // Action 4: Configure & enforce bounded telemetry + incident retention
   // -------------------------------------------------------------------------
   if (action === "enforce_retention") {
-    const retentionDays = Math.max(1, Math.min(90, Number(body.retention_days || 14)));
-    const incidentRetentionDays = Math.max(
+    let retentionDays = Math.max(1, Math.min(90, Number(body.retention_days || 14)));
+    let incidentRetentionDays = Math.max(
       7,
       Math.min(365, Number(body.incident_retention_days || 90)),
     );
+
+    // Phase 6A: Fail-closed retention clamping to plan entitlements when Phase 6A RPC is deployed.
+    const { data: entRows, error: entErr } = await admin.rpc(
+      "get_effective_entitlements",
+      { p_owner_id: userId },
+    );
+    if (entErr) {
+      if (!isMissingEntitlementRpcError(entErr)) {
+        return jsonResponse(
+          {
+            error: "Unable to verify plan retention limits. Please retry shortly.",
+            error_code: "ENTITLEMENT_LOOKUP_FAILED",
+          },
+          503,
+        );
+      }
+    } else if (!Array.isArray(entRows) || entRows.length === 0) {
+      return jsonResponse(
+        {
+          error: "Unable to resolve plan retention limits.",
+          error_code: "ENTITLEMENT_LOOKUP_FAILED",
+        },
+        503,
+      );
+    } else {
+      const ent = entRows[0] as {
+        telemetry_retention_days: number;
+        incident_retention_days: number;
+      };
+      retentionDays = Math.min(retentionDays, Math.max(1, Number(ent.telemetry_retention_days || 3)));
+      incidentRetentionDays = Math.min(
+        incidentRetentionDays,
+        Math.max(7, Number(ent.incident_retention_days || 14)),
+      );
+    }
 
     await admin
       .from("profiles")

@@ -7,7 +7,7 @@
     <link rel="stylesheet" href="/static/css/fonts.css?v=5.1">
     <link rel="stylesheet" href="/static/css/blackbox.css?v=5.1">
     <link rel="stylesheet" href="/static/css/cloud_dashboard.css?v=5.1">
-    <link rel="stylesheet" href="/static/css/public_site.css?v=5.1">
+    <link rel="stylesheet" href="/static/css/public_site.css?v=6.2">
 </head>
 <body class="forensic-theme cloud-shell-body" data-csrf="{{ csrf_token() }}" data-page="{{ active_nav or 'overview' }}">
     <div class="grid-background"></div>
@@ -55,6 +55,10 @@
                 <a href="/cloud/account" class="sidebar-link {% if active_nav == 'account' %}active{% endif %}">
                     <span class="nav-code">07</span>
                     <span class="nav-label">ACCOUNT</span>
+                </a>
+                <a href="/cloud/billing" class="sidebar-link {% if active_nav == 'billing' %}active{% endif %}">
+                    <span class="nav-code">08</span>
+                    <span class="nav-label">BILLING &amp; PLAN</span>
                 </a>
             </nav>
 
@@ -129,7 +133,7 @@
 
     <script src="/static/js/map.js?v=4.2"></script>
     <script src="/static/js/cloud_charts.js?v=4.2"></script>
-    <script src="/static/js/cloud_core.js?v=4.2"></script>
+    <script src="/static/js/cloud_core.js?v=6.1"></script>
     {% block page_scripts %}{% endblock %}
 </body>
 </html>

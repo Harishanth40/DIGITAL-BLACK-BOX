@@ -34,6 +34,15 @@ _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     "build_forensic_json_report": ("cloud.reports", "build_forensic_json_report"),
     "build_forensic_pdf_report": ("cloud.reports", "build_forensic_pdf_report"),
     "make_report_filename": ("cloud.reports", "make_report_filename"),
+    # Phase 6A subscription & entitlement exports
+    "build_plan_change_preview": ("cloud.subscriptions", "build_plan_change_preview"),
+    "estimate_plan_storage_and_capacity": (
+        "cloud.subscriptions",
+        "estimate_plan_storage_and_capacity",
+    ),
+    "load_plan_catalog": ("cloud.subscriptions", "load_plan_catalog"),
+    "ordered_plans": ("cloud.subscriptions", "ordered_plans"),
+    "resolve_user_entitlements": ("cloud.subscriptions", "resolve_user_entitlements"),
 }
 
 __all__ = sorted(_LAZY_EXPORTS.keys())
