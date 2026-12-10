@@ -22,7 +22,7 @@ QUICK INSTALL (WINDOWS POWERSHELL)
    powershell -ExecutionPolicy Bypass -File .\dbb-installer\install_agent.ps1 `
      -SupabaseUrl "https://YOUR_PROJECT_REF.supabase.co" `
      -PairingCode "YOUR-SINGLE-USE-CODE" `
-     -DeviceLabel "My-Workstation" `
+     -DeviceLabel "Workstation" `
      -EnableStartup `
      -StartNow
 

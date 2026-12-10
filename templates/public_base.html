@@ -5,11 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>DIGITAL BLACK BOX // {{ page_title or 'Flight-Recorder System Telemetry & Incident Reconstruction' }}</title>
     <meta name="description" content="Digital Black Box captures rolling 5-minute host telemetry, detects unexpected restarts and resource anomalies, and reconstructs pre-incident timelines securely in your cloud console.">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=JetBrains+Mono:wght@300;400;500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/css/blackbox.css?v=5.0">
-    <link rel="stylesheet" href="/static/css/public_site.css?v=5.0">
+    <link rel="stylesheet" href="/static/css/fonts.css?v=5.1">
+    <link rel="stylesheet" href="/static/css/blackbox.css?v=5.1">
+    <link rel="stylesheet" href="/static/css/public_site.css?v=5.1">
 </head>
 <body class="forensic-theme public-site-body">
     <div class="grid-background"></div>
@@ -21,7 +19,7 @@
                 <a class="pub-brand" href="{% if is_public_cloud %}/{% else %}/landing{% endif %}">
                     <span class="pulse-indicator"></span>
                     <span class="brand-title">DIGITAL BLACK BOX</span>
-                    <span class="pub-brand-tag">CLOUD SAAS</span>
+                    <span class="pub-brand-tag">{% if not public_signup_enabled %}CLOSED BETA{% else %}CLOUD SAAS{% endif %}</span>
                 </a>
 
                 <nav class="pub-nav" id="pub-nav" aria-label="Public Navigation">
@@ -39,9 +37,12 @@
                 <div class="pub-header-cta">
                     {% if cloud_authenticated %}
                     <a href="/cloud" class="pub-btn pub-btn-primary">OPEN CONSOLE</a>
-                    {% else %}
+                    {% elif public_signup_enabled %}
                     <a href="/auth/login" class="pub-btn pub-btn-hide-sm">SIGN IN</a>
                     <a href="/auth/register" class="pub-btn pub-btn-primary">CREATE ACCOUNT</a>
+                    {% else %}
+                    <span class="pub-brand-tag pub-btn-hide-sm" title="Public registration is disabled during closed beta">INVITE ONLY</span>
+                    <a href="/auth/login" class="pub-btn pub-btn-primary">SIGN IN</a>
                     {% endif %}
                     <button type="button" class="pub-mobile-toggle" id="pub-mobile-toggle" aria-expanded="false" aria-controls="pub-nav" aria-label="Toggle navigation">☰</button>
                 </div>
@@ -62,7 +63,11 @@
                     <a href="/privacy">Privacy Policy (Draft)</a>
                     <a href="/terms">Terms of Service (Draft)</a>
                     <a href="/auth/login">Sign In</a>
+                    {% if public_signup_enabled %}
                     <a href="/auth/register">Register</a>
+                    {% else %}
+                    <span style="color: var(--accent-amber);">Closed Beta (Invite Only)</span>
+                    {% endif %}
                 </div>
             </div>
         </footer>

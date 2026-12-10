@@ -20,8 +20,8 @@ APP_VERSION = "5.0.0"
 _CSP_POLICY = (
     "default-src 'self'; "
     "script-src 'self'; "
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-    "font-src 'self' https://fonts.gstatic.com data:; "
+    "style-src 'self' 'unsafe-inline'; "
+    "font-src 'self' data:; "
     "img-src 'self' data: blob:; "
     "connect-src 'self'; "
     "frame-ancestors 'none'; "
@@ -243,6 +243,7 @@ def create_app(
                 "checks": {
                     "supabase_configured": bool(cfg.is_configured),
                     "local_workstation_disabled": True,
+                    "public_signup_enabled": bool(cfg.public_signup_enabled),
                 },
                 "timestamp_utc": _utc_now_iso(),
             }

@@ -20,12 +20,19 @@
                 {% if cloud_authenticated %}
                 <a href="/cloud" class="pub-btn pub-btn-primary pub-btn-lg">[ OPEN CLOUD CONSOLE ]</a>
                 <a href="/cloud/onboarding" class="pub-btn pub-btn-cyan pub-btn-lg">[ PAIR A NEW DEVICE ]</a>
-                {% else %}
+                {% elif public_signup_enabled %}
                 <a href="/auth/register" class="pub-btn pub-btn-primary pub-btn-lg">[ CREATE OPERATOR ACCOUNT ]</a>
                 <a href="/auth/login" class="pub-btn pub-btn-lg">[ OPERATOR SIGN IN ]</a>
+                {% else %}
+                <a href="/auth/login" class="pub-btn pub-btn-primary pub-btn-lg">[ OPERATOR SIGN IN ]</a>
                 {% endif %}
                 <a href="/download" class="pub-btn pub-btn-cyan pub-btn-lg">↓ WINDOWS AGENT</a>
             </div>
+            {% if not public_signup_enabled and not cloud_authenticated %}
+            <div class="legal-draft-banner" style="margin-bottom: 1.4rem; padding: 0.75rem 1rem;" role="note">
+                <strong>CLOSED BETA — INVITE-ONLY ACCESS:</strong> Public account registration is currently disabled while Digital Black Box operates in closed beta. Existing and invited beta operators can sign in above.
+            </div>
+            {% endif %}
 
             <div class="pub-spec-strip" aria-label="Architecture specifications">
                 <div class="pub-spec-item">
@@ -192,11 +199,19 @@
         <div class="pub-card-grid-4">
             <article class="pub-card">
                 <span class="pub-card-code">STEP 01 // AUTH</span>
+                {% if public_signup_enabled %}
                 <h3>Create &amp; Verify Account</h3>
                 <p>
                     Register with Supabase Auth, confirm your email address, and enter your isolated multi-tenant
                     Cloud Fleet Console.
                 </p>
+                {% else %}
+                <h3>Sign In with Invited Account</h3>
+                <p>
+                    During closed beta, sign in with your invited Supabase Auth operator account to enter your isolated
+                    multi-tenant Cloud Fleet Console.
+                </p>
+                {% endif %}
             </article>
             <article class="pub-card">
                 <span class="pub-card-code">STEP 02 // INSTALL</span>
@@ -425,8 +440,10 @@
                 <a href="/download" class="pub-btn pub-btn-cyan pub-btn-lg">↓ DOWNLOAD WINDOWS AGENT &amp; VERIFY SHA-256</a>
                 {% if cloud_authenticated %}
                 <a href="/cloud/onboarding" class="pub-btn pub-btn-primary pub-btn-lg">[ OPEN GUIDED ONBOARDING ]</a>
-                {% else %}
+                {% elif public_signup_enabled %}
                 <a href="/auth/register" class="pub-btn pub-btn-primary pub-btn-lg">[ CREATE ACCOUNT FIRST ]</a>
+                {% else %}
+                <a href="/auth/login" class="pub-btn pub-btn-primary pub-btn-lg">[ OPERATOR SIGN IN — CLOSED BETA ]</a>
                 {% endif %}
             </div>
         </div>

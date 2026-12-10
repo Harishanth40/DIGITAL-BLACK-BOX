@@ -7,72 +7,108 @@
         <div class="pub-section-head">
             <div class="pub-section-kicker">// LEGAL &amp; ACCEPTABLE USE</div>
             <h1>Terms of Service (Draft)</h1>
-            <p>Last updated for Phase 5 preparation. Review and customize with counsel prior to public launch.</p>
+            <p>Status: <strong>DRAFT</strong> — Aligned with Digital Black Box v{{ app_version }} technical behavior. Operator details, governing law, and legal review pending prior to public launch.</p>
         </div>
 
         <div class="legal-draft-banner" role="note">
-            <strong>DRAFT TERMS — FOR LEGAL REVIEW BEFORE PUBLIC PUBLICATION:</strong>
-            These draft terms summarize acceptable use, authorized monitoring requirements, and forensic limitations
-            of Digital Black Box. Have qualified legal counsel review governing law, liability caps, and operator
-            entity details before opening public registration.
+            <strong>DRAFT TERMS — FOR OPERATOR &amp; LEGAL REVIEW BEFORE PUBLIC PUBLICATION:</strong>
+            These draft terms describe authorized monitoring obligations, customer responsibilities, device revocation
+            behavior, forensic limitations, and free-tier availability constraints. Complete all bracketed operator
+            fields and obtain qualified legal review before opening public customer registrations.
         </div>
 
         <article class="legal-doc">
             <section>
-                <h2>1. Authorized Monitoring Requirement</h2>
-                <p>
-                    You may install and operate the Digital Black Box monitoring agent exclusively on computers,
-                    workstations, or servers that you own or have explicit written authorization to monitor. Installing
-                    the agent without authorization or informed consent is strictly prohibited.
-                </p>
-            </section>
-
-            <section>
-                <h2>2. Account Security &amp; Credential Stewardship</h2>
+                <h2>1. Operator Information &amp; Scope (Pending Completion)</h2>
                 <ul>
-                    <li>You are responsible for safeguarding your account password, email verification access, and single-use pairing codes.</li>
-                    <li>If a monitored endpoint is lost, decommissioned, or suspected of compromise, you must immediately revoke the device in the Cloud Console. Revoked devices are permanently blocked from ingesting telemetry.</li>
-                    <li>You must not share device credentials across multiple hosts or embed credentials inside redistributable software packages.</li>
+                    <li><strong>Service Operator:</strong> <code>[OPERATOR OR LEGAL ENTITY NAME — TO BE COMPLETED BEFORE LAUNCH]</code></li>
+                    <li><strong>Support &amp; Legal Contact:</strong> <code>[SUPPORT / LEGAL EMAIL — TO BE COMPLETED BEFORE LAUNCH]</code></li>
+                    <li><strong>Governing Law &amp; Venue:</strong> <code>[GOVERNING LAW / JURISDICTION — TO BE COMPLETED WITH COUNSEL]</code></li>
+                    <li><strong>Effective Date:</strong> <code>[EFFECTIVE DATE — TO BE COMPLETED UPON APPROVAL]</code></li>
                 </ul>
             </section>
 
             <section>
-                <h2>3. Forensic Evidence &amp; Analytical Limitations</h2>
+                <h2>2. Authorized Monitoring &amp; Explicit Consent Requirement</h2>
                 <p>
-                    Digital Black Box provides deterministic correlation of recorded system metrics and agent events.
-                    Classifications explicitly distinguish between <code>CONFIRMED</code> unexpected restarts,
-                    <code>OBSERVED</code> monitored process terminations, and <code>SUSPECTED</code> anomalies or
-                    telemetry interruptions. Outputs do <strong>not</strong> constitute definitive legal, hardware, or
-                    kernel root-cause proof and should be corroborated with operating system event logs and hardware
-                    diagnostics before making operational decisions.
+                    You may install, pair, and operate the Digital Black Box monitoring agent <strong>exclusively</strong>
+                    on computers, workstations, or servers that you own or have explicit written authorization to
+                    monitor. Where third-party employees, contractors, or device users operate a monitored workstation,
+                    you are solely responsible for providing all legally required disclosures and obtaining valid consent
+                    before installation.
                 </p>
             </section>
 
             <section>
-                <h2>4. Acceptable Use</h2>
+                <h2>3. Customer Responsibilities &amp; Credential Stewardship</h2>
+                <ul>
+                    <li><strong>Account &amp; Pairing Security:</strong> Safeguard your operator password, email verification mailbox, and short-lived single-use pairing codes.</li>
+                    <li><strong>Device Labels &amp; Privacy Hygiene:</strong> Choose non-sensitive device labels (the Windows installer defaults <code>-DeviceLabel</code> to <code>Workstation</code> unless overridden) and never enter passwords, secrets, or sensitive personal data into device labels or profile fields.</li>
+                    <li><strong>Compromised or Decommissioned Endpoints:</strong> Immediately revoke lost, retired, or compromised devices in the Cloud Console and run <code>uninstall_agent.ps1 -PurgeData</code> locally where accessible.</li>
+                    <li><strong>No Credential Sharing or Bundling:</strong> Do not share one device's credential across multiple hosts or embed device credentials, pairing codes, or <code>.env</code> files into redistributable images or packages.</li>
+                    <li><strong>Retention &amp; Backups:</strong> Configure your desired retention periods and export any PDF or JSON forensic investigation reports you need before running retention purges.</li>
+                </ul>
+            </section>
+
+            <section>
+                <h2>4. Permanent Device Revocation</h2>
+                <p>
+                    Revoking a device in the Cloud Console is <strong>permanent</strong>: active device credentials and
+                    pending pairing codes for that device are invalidated immediately, and database-level protections
+                    prevent reactivating a revoked device. Revocation halts all future cloud ingestion but does not
+                    automatically purge historical incidents or remotely uninstall local software from the workstation.
+                </p>
+            </section>
+
+            <section>
+                <h2>5. Forensic Evidence &amp; Analytical Limitations</h2>
+                <p>
+                    Digital Black Box performs deterministic correlation of recorded host metrics and agent events.
+                    Reports explicitly separate <code>CONFIRMED</code> unexpected restarts, <code>OBSERVED</code>
+                    monitored process terminations, and <code>SUSPECTED</code> resource anomalies or telemetry
+                    interruptions, and mark incomplete recording intervals without fabricating missing samples. Outputs
+                    are diagnostic aids only—they do <strong>not</strong> constitute definitive legal, hardware, or
+                    kernel root-cause proof and must be corroborated with operating system event logs and hardware
+                    diagnostics before taking operational or legal action.
+                </p>
+            </section>
+
+            <section>
+                <h2>6. Acceptable Use Restrictions</h2>
                 <p>You agree not to:</p>
                 <ul>
-                    <li>Attempt to bypass authentication, Row Level Security, rate limits, or device revocation controls.</li>
+                    <li>Attempt to bypass authentication, Row Level Security, CSRF checks, rate limits, or device revocation controls.</li>
                     <li>Submit fabricated, simulated, or sensitive credential/PII payloads to production cloud ingestion endpoints.</li>
-                    <li>Use the service for covert surveillance, unauthorized endpoint monitoring, or denial-of-service testing.</li>
+                    <li>Use Digital Black Box for covert surveillance, unauthorized endpoint monitoring, or load/denial-of-service testing.</li>
+                    <li>Attempt to access local workstation endpoints or another tenant's devices, telemetry, incidents, or reports.</li>
                 </ul>
             </section>
 
             <section>
-                <h2>5. Service Availability &amp; Free-Tier Constraints</h2>
+                <h2>7. Service Availability &amp; Free-Tier Operational Constraints</h2>
                 <p>
-                    During free-tier or preview operation, the public web console may experience cold-start delays,
-                    storage caps, or maintenance windows. The local monitoring agent buffers telemetry in its offline
-                    SQLite queue and retries uploads with exponential backoff when connectivity resumes, subject to
-                    configured queue and retention bounds.
+                    During free-tier or preview operation, the public web console is provided on a best-effort basis
+                    without uptime guarantees or paid SLA commitments and may experience cold-start delays, storage
+                    quotas, or maintenance windows. Local monitoring continues offline using a bounded SQLite sync queue
+                    with exponential backoff retries, subject to configured queue and retention limits.
                 </p>
             </section>
 
             <section>
-                <h2>6. Termination &amp; Data Retention</h2>
+                <h2>8. Termination, Retention &amp; Account Deletion</h2>
                 <p>
-                    You may discontinue use at any time by revoking paired devices and uninstalling the Windows agent.
-                    Telemetry and incident snapshots are pruned according to configured retention limits.
+                    You may stop using the service at any time by revoking paired devices in the Cloud Console,
+                    triggering retention cleanup in <em>Settings &amp; Storage</em>, and uninstalling the Windows agent
+                    locally (<code>uninstall_agent.ps1 -PurgeData</code>). Full cloud account deletion is currently
+                    processed upon verified request to <code>[SUPPORT / LEGAL EMAIL — TO BE COMPLETED BEFORE LAUNCH]</code>
+                    until self-service account deletion is enabled.
+                </p>
+            </section>
+
+            <section>
+                <h2>9. Disclaimers &amp; Limitation of Liability (Draft — Legal Counsel Required)</h2>
+                <p>
+                    <code>[STANDARD WARRANTY DISCLAIMER, LIABILITY CAP, AND INDEMNIFICATION CLAUSES TO BE DRAFTED AND APPROVED BY QUALIFIED LEGAL COUNSEL BEFORE PUBLIC LAUNCH.]</code>
                 </p>
             </section>
         </article>

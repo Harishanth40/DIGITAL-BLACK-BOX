@@ -32,6 +32,7 @@ Configure these in **Render -> Service -> Environment** (never commit values to 
 | Variable | Value | Secret? |
 |---|---|---|
 | `APP_MODE` | `cloud_public` | No |
+| `PUBLIC_SIGNUP_ENABLED` | `false` (Closed Beta default; blocks `/auth/register` at UI & HTTP `403` level) | No |
 | `FORCE_HTTPS` | `1` | No |
 | `TRUST_PROXY_COUNT` | `1` | No |
 | `APP_RATE_LIMIT_ENABLED` | `1` | No |
@@ -74,7 +75,74 @@ docker run --rm -p 10000:10000 `
 
 ---
 
-## 3. HTTPS & Supabase Auth Email Redirect Configuration
+## 3. Closed Beta Access Control (Disable Public Signups in Flask & Supabase Auth)
+
+During the zero-budget closed beta, registration is disabled at **two independent layers** (defense in depth):
+
+### Layer 1 — Application Level (`PUBLIC_SIGNUP_ENABLED=false`)
+- `render.yaml` and `Dockerfile` set `PUBLIC_SIGNUP_ENABLED=false` (and `CloudConfig` defaults to `False` whenever `APP_MODE=cloud_public`).
+- Public pages and `/auth/login` display a **Closed Beta — Invite-Only Access** notice instead of *Create Account* buttons.
+- Direct `GET` or `POST` requests to `/auth/register` return **HTTP `403 Forbidden`** and never call Supabase `sign_up()`.
+- Existing and invited accounts continue signing in via `/auth/login`, resetting passwords via `/auth/reset-password`, and using all `/cloud/*` features normally.
+
+### Layer 2 — Supabase Auth Level (Prevents Direct API Registration)
+Because `SUPABASE_PUBLISHABLE_KEY` is a public client key, disabling Flask's `/auth/register` alone does **not** stop someone from sending a direct `POST https://<project-ref>.supabase.co/auth/v1/signup` request to Supabase GoTrue. You **must** also disable signups in Supabase Dashboard before publicizing the Render URL:
+
+1. Open **Supabase Dashboard -> Authentication -> Sign In / Providers** (or **Authentication -> Settings -> User Signups**).
+2. Toggle **Allow new users to sign up** to **OFF** and click **Save**.
+3. Verify direct signup is blocked (returns `422` / `403` `"Signups not allowed for this instance"`) while existing user sign-in via `/auth/login` still works.
+4. **Inviting Beta Testers**: Create or invite authorized beta users manually via **Supabase Dashboard -> Authentication -> Users -> Add user -> Send invitation** (or **Create new user** with email confirmed), and ensure your HTTPS Redirect URLs (Section 5) are configured first.
+
+---
+
+## 4. Manual Retention Maintenance & Verified Account Deletion SOPs
+
+### A. Manual Retention Maintenance (Zero-Budget Free Tier)
+Until automated `pg_cron` scheduling is enabled, perform a brief weekly or monthly retention check to stay comfortably inside Supabase Free's 500 MB database limit:
+
+1. **Per-User Cleanup (UI)**: Any operator can open **Cloud Console -> Settings & Storage** (`/cloud/settings`), set `1–90` days for telemetry batches and `7–365` days for incidents/snapshots, and click **`[ SAVE POLICY & PURGE EXPIRED RECORDS ]`**.
+2. **Fleet-Wide Operator Maintenance (Supabase SQL Editor)**:
+   - Open **Supabase Dashboard -> SQL Editor** (runs with admin privileges; never modify schemas or RLS):
+   ```sql
+   -- Preview current table counts across all accounts
+   SELECT
+     (SELECT count(*) FROM public.devices)            AS devices,
+     (SELECT count(*) FROM public.telemetry_batches)  AS telemetry_batches,
+     (SELECT count(*) FROM public.incidents)          AS incidents,
+     (SELECT count(*) FROM public.incident_snapshots) AS incident_snapshots;
+
+   -- Run bounded retention cleanup across all accounts using each profile's saved limits
+   -- (fallback: 14 days telemetry batches, 90 days incidents, 250 incidents max per device)
+   SELECT public.purge_expired_cloud_telemetry(NULL, 14, 90);
+   ```
+3. Check **Supabase Dashboard -> Project Settings -> Usage** to confirm database size stays well below 500 MB.
+
+### B. Verified Account Deletion Procedure (Closed Beta Manual SOP)
+Self-service one-click account deletion is not yet exposed in the web console. Fulfill deletion requests using this verified checklist:
+
+1. **Verify Ownership**: Confirm the deletion request originates from the user's registered account email (send a short confirmation reply and require an explicit `"CONFIRM DELETE"` reply from that exact email address).
+2. **Pre-Deletion Export Reminder**: Inform the user that deletion is irreversible and allow them to download any desired JSON/PDF forensic reports from `/cloud/incidents/<id>` first.
+3. **Endpoint Cleanup Guidance**: Remind the user to run the local uninstaller on every paired Windows host:
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\DigitalBlackBox\Agent\uninstall_agent.ps1" -PurgeData
+   ```
+4. **Delete Account in Supabase Auth**:
+   - Open **Supabase Dashboard -> Authentication -> Users**, locate the verified email, record its UUID (`<user_uuid>`), and click **Delete user**.
+   - Because all customer tables reference `auth.users(id) ON DELETE CASCADE`, PostgreSQL automatically cascades deletion across `profiles`, `devices`, `device_credentials`, `pairing_codes`, `telemetry_batches`, `incidents`, `incident_events`, and `incident_snapshots`.
+5. **Post-Deletion Verification (Supabase SQL Editor)**:
+   ```sql
+   SELECT
+     (SELECT count(*) FROM public.profiles          WHERE id       = '<user_uuid>') AS profiles,
+     (SELECT count(*) FROM public.devices           WHERE owner_id = '<user_uuid>') AS devices,
+     (SELECT count(*) FROM public.telemetry_batches WHERE owner_id = '<user_uuid>') AS batches,
+     (SELECT count(*) FROM public.incidents         WHERE owner_id = '<user_uuid>') AS incidents;
+   -- All four counts MUST return 0.
+   ```
+6. Send final confirmation to the user that their cloud account and associated telemetry have been deleted.
+
+---
+
+## 5. HTTPS & Supabase Auth Email Redirect Configuration
 
 After Render issues your HTTPS URL (or you bind a custom domain with Let's Encrypt TLS):
 
@@ -97,7 +165,7 @@ After Render issues your HTTPS URL (or you bind a custom domain with Let's Encry
 
 ---
 
-## 4. Free-Tier Limitations & Operational Mitigations
+## 6. Free-Tier Limitations & Operational Mitigations
 
 - **Render Free Web Service Cold Starts (~15 min inactivity sleep)**:
   - Render spins down idle free web services after ~15 minutes; the first browser visit after idle may take 30–50 seconds to wake.
@@ -115,7 +183,7 @@ After Render issues your HTTPS URL (or you bind a custom domain with Let's Encry
 
 ---
 
-## 5. Backup & Restore Procedures
+## 7. Backup & Restore Procedures
 
 Supabase Free does not include automated Point-in-Time Recovery (PITR). Use logical exports on a regular schedule:
 
@@ -133,7 +201,7 @@ Supabase Free does not include automated Point-in-Time Recovery (PITR). Use logi
 
 ---
 
-## 6. Rollback Procedures
+## 8. Rollback Procedures
 
 ### Web Application Rollback (Render)
 1. In **Render Dashboard -> Events / Deploys**, select the last known-good commit and click **Rollback to this deploy**.
@@ -155,13 +223,14 @@ Supabase Free does not include automated Point-in-Time Recovery (PITR). Use logi
 
 ---
 
-## 7. Pre-Launch Deployment Readiness Checklist
+## 9. Pre-Launch Closed Beta Deployment Readiness Checklist
 
-- [ ] **Rotate `FLASK_SECRET_KEY`** everywhere if your local `.env` ever shared the key previously placed in `.env.example`.
+- [ ] **Disable public signups in BOTH layers**: Confirm `PUBLIC_SIGNUP_ENABLED=false` in Render AND toggle **Allow new users to sign up = OFF** in Supabase Auth Dashboard.
+- [ ] **Rotate `FLASK_SECRET_KEY`** (Render auto-generates a fresh 64-char secret via `generateValue: true`).
 - [ ] **Confirm `.env.example` contains placeholders only** and `.env`, `*.db`, `data/`, `device_credentials.json`, and exported `.pdf`/`.json` reports are untracked (`git status`).
-- [ ] **Review legal drafts**: Have counsel/operator review and customize `/privacy` and `/terms` before removing the `DRAFT` notices.
-- [ ] **Disable legacy GitHub Pages workflow** (`.github/workflows/deploy.yml`) before merging `saas-v1` to `main`.
+- [ ] **Keep `/privacy` and `/terms` marked as DRAFT** during closed beta; populate operator details and complete legal review before opening public registrations (`PUBLIC_SIGNUP_ENABLED=true`).
+- [ ] **Disable GitHub Pages & delete legacy remote `gh-pages` branch** after pushing `saas-v1` (legacy `.github/workflows/deploy.yml` is already removed).
 - [ ] **Pass all automated tests**: 100% of offline tests + all 5 live Supabase security/isolation tests.
-- [ ] **Verify local WSGI `cloud_public` dry run** using Waitress (`waitress-serve`) before pushing to Render.
-- [ ] **Configure Supabase Auth Redirect URLs** to match the exact production `https://` domain.
-- [ ] **Run post-deploy smoke checks**: `/healthz`, `/readyz`, HTTPS redirect, security headers (CSP, HSTS, X-Frame-Options), `404` on `/api/status` & `/api/simulate`, registration -> verification -> onboarding -> pairing -> Time Machine -> PDF/JSON export -> cross-account `404` check.
+- [ ] **Verify local WSGI `cloud_public` dry run** using Waitress (`waitress-serve`) confirming Closed Beta UI, HTTP `403` on `/auth/register`, self-hosted `/static/fonts/*.woff2`, and `404` on `/api/status` & `/api/simulate`.
+- [ ] **Configure Supabase Auth Redirect URLs** to match the exact production `https://` domain (`https://<domain>/auth/callback` and `https://<domain>/auth/reset-password`).
+- [ ] **Schedule calendar reminder** for manual retention maintenance (`purge_expired_cloud_telemetry`) and monitor your beta support channel for verified deletion requests.

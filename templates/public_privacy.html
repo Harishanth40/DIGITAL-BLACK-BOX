@@ -7,91 +7,117 @@
         <div class="pub-section-head">
             <div class="pub-section-kicker">// LEGAL &amp; DATA GOVERNANCE</div>
             <h1>Privacy Policy (Draft)</h1>
-            <p>Last updated for Phase 5 preparation. Review and customize with counsel prior to public launch.</p>
+            <p>Status: <strong>DRAFT</strong> — Aligned with Digital Black Box v{{ app_version }} technical architecture. Operator details and legal review pending prior to public publication.</p>
         </div>
 
         <div class="legal-draft-banner" role="note">
-            <strong>DRAFT DOCUMENT — FOR LEGAL REVIEW BEFORE PUBLIC PUBLICATION:</strong>
-            This privacy policy template accurately describes Digital Black Box's technical telemetry behavior,
-            retention limits, and security controls, but must be reviewed by the operator or qualified legal counsel
-            (including controller contact details and jurisdictional notices) before accepting public customers.
+            <strong>DRAFT DOCUMENT — FOR OPERATOR &amp; LEGAL REVIEW BEFORE PUBLIC PUBLICATION:</strong>
+            This draft accurately describes Digital Black Box's current technical telemetry collection, consent flow,
+            retention mechanics, device revocation behavior, and security controls. Do not treat this draft as final
+            legal notice until the bracketed operator details below are completed and reviewed by qualified counsel.
         </div>
 
         <article class="legal-doc">
             <section>
-                <h2>1. Overview &amp; Scope</h2>
+                <h2>1. Operator Identity &amp; Contact Details (Pending Completion)</h2>
+                <ul>
+                    <li><strong>Service Operator / Data Controller:</strong> <code>[OPERATOR OR LEGAL ENTITY NAME — TO BE COMPLETED BEFORE LAUNCH]</code></li>
+                    <li><strong>Jurisdiction / Address:</strong> <code>[COUNTRY / BUSINESS ADDRESS — TO BE COMPLETED BEFORE LAUNCH]</code></li>
+                    <li><strong>Privacy &amp; Account Deletion Contact:</strong> <code>[PRIVACY / SUPPORT EMAIL — TO BE COMPLETED BEFORE LAUNCH]</code></li>
+                    <li><strong>Security &amp; Abuse Contact:</strong> <code>[SECURITY CONTACT EMAIL — TO BE COMPLETED BEFORE LAUNCH]</code></li>
+                    <li><strong>Effective Date:</strong> <code>[EFFECTIVE DATE — TO BE COMPLETED UPON APPROVAL]</code></li>
+                </ul>
+            </section>
+
+            <section>
+                <h2>2. Information Actually Collected</h2>
+                <ul>
+                    <li><strong>Account &amp; Profile Information:</strong> Email address, optional operator display name (up to 120 characters), authentication and email-verification timestamps, and configured cloud retention settings stored in Supabase Auth and PostgreSQL.</li>
+                    <li><strong>Device Identity &amp; Metadata:</strong> Persistent random agent UUID (<code>bb-&lt;uuid&gt;</code>), one-way truncated SHA-256 hostname hash (16 hex chars — raw hostnames are never stored in <code>hostname_hash</code>), OS family and release, CPU architecture, logical CPU count, and an operator-chosen device label (defaulting to the generic non-personal label <code>Workstation</code> unless you pass a custom <code>-DeviceLabel</code> or rename the device in the Cloud Console).</li>
+                    <li><strong>System Reliability Telemetry:</strong> Aggregate CPU %, RAM %, primary disk %, network interface byte deltas (and derived KB/s throughput), OS boot timestamp (for unexpected restart detection), and top periodic non-sensitive process summaries strictly allowlisted to five fields: <code>pid</code>, basename-only <code>name</code>, <code>status</code>, <code>cpu</code>, and <code>mem</code> (with Windows System Idle Process PID 0 excluded).</li>
+                    <li><strong>Incident Records &amp; 5-Minute Snapshots:</strong> Chronological non-sensitive system event timelines, incident classifications (<code>CONFIRMED</code>, <code>OBSERVED</code>, <code>SUSPECTED</code>), and rolling 5-minute pre-incident telemetry snapshots captured when sustained resource anomalies, watched process terminations, or unexpected restarts/interruptions occur.</li>
+                    <li><strong>Strictly Necessary Session Cookie &amp; Security Rate-Limit Metadata:</strong> The web console sets one strictly necessary signed session cookie (<code>dbb_session</code>; <code>HttpOnly</code>, <code>Secure</code> in production, <code>SameSite=Lax</code>, 12-hour lifetime) for authentication and CSRF protection. No third-party advertising or analytics tracking cookies are used. For abuse prevention, the web server tracks ephemeral in-memory per-IP rate limits on auth/pairing/download routes, and the <code>pair-device</code> Edge Function stores a one-way SHA-256 hash of the client IP in <code>pairing_rate_limits</code> that auto-prunes after 1 hour.</li>
+                </ul>
+            </section>
+
+            <section>
+                <h2>3. Information Strictly Excluded by Architecture</h2>
+                <p>The standalone Digital Black Box agent and server ingestion filters are designed never to capture or accept:</p>
+                <ul>
+                    <li>Passwords, API keys, environment variables, browser cookies, or credential store contents.</li>
+                    <li>Keystrokes, mouse input, clipboard contents, screenshots, webcam video, or microphone audio.</li>
+                    <li>Process command-line arguments, open file paths, personal documents, or browsing history.</li>
+                    <li>Simulated or demo incidents (explicitly blocked from real local telemetry queues and rejected server-side by the cloud ingestion Edge Function).</li>
+                </ul>
+            </section>
+
+            <section>
+                <h2>4. Explicit Monitoring Consent &amp; Opt-In Cloud Sync</h2>
                 <p>
-                    Digital Black Box provides flight-recorder system telemetry monitoring and 5-minute pre-incident
-                    reconstruction for authorized workstations. This draft policy explains what account information and
-                    system telemetry are collected, how telemetry is isolated and retained, and what data is strictly
-                    excluded by design.
+                    The Windows monitoring agent installer (<code>install_agent.ps1</code>) and packaged launcher
+                    (<code>agent_launcher.py</code>) display a telemetry disclosure and require explicit consent
+                    (typing <code>I AGREE</code> interactively or passing <code>-AcceptConsent</code> /
+                    <code>--accept-consent</code>) before installation or telemetry capture, recording a local
+                    non-secret consent timestamp in <code>monitoring_consent.json</code>. Cloud synchronization and
+                    automatic logon startup remain <strong>disabled by default</strong> until an authenticated operator
+                    explicitly pairs the host with a short-lived, single-use pairing code or enables startup.
                 </p>
             </section>
 
             <section>
-                <h2>2. Information Collected</h2>
+                <h2>5. Data Retention &amp; Purge Mechanics</h2>
                 <ul>
-                    <li><strong>Account Information:</strong> Email address, optional operator display name, authentication timestamps, and configured retention preferences stored via Supabase Auth and PostgreSQL.</li>
-                    <li><strong>Device Metadata:</strong> Persistent random agent UUID, user-assigned device label, SHA-256 hashed hostname (never raw personal hostname in cloud identity hashes), OS family/release, CPU architecture, and logical CPU count.</li>
-                    <li><strong>System Telemetry Metrics:</strong> Aggregate CPU %, RAM %, primary disk %, network interface byte deltas, and top periodic non-sensitive process summaries (PID, process name, CPU %, RAM %, process state).</li>
-                    <li><strong>Incident Records &amp; 5-Minute Snapshots:</strong> Event timelines and rolling pre-incident telemetry snapshots captured when sustained anomalies, monitored process terminations, or unexpected restarts/interruptions occur.</li>
+                    <li><strong>Local Rolling Buffer (On Endpoint):</strong> High-resolution 1-second telemetry is kept in local SQLite for 5 minutes (300 seconds), except when frozen inside an incident snapshot. Local offline sync buffering is bounded (default cap: 5,000 queued items).</li>
+                    <li><strong>Cloud Aggregated Telemetry:</strong> Uploaded approximately once per minute and configured to 14 days by default (operator-configurable between 1 and 90 days in <em>Settings &amp; Storage</em>).</li>
+                    <li><strong>Cloud Incidents &amp; 5-Minute Snapshots:</strong> Configured to 90 days by default (operator-configurable between 7 and 365 days) with a per-device cap of 250 incidents.</li>
+                    <li><strong>How Purging Currently Executes:</strong> Retention purges execute immediately when an operator clicks <em>Save Policy &amp; Purge Expired Records</em> in <em>Settings &amp; Storage</em> (calling <code>purge_expired_cloud_telemetry()</code>). Automated background scheduling (e.g., Supabase <code>pg_cron</code>) is not enabled by default unless explicitly activated by the operator. Rate-limit buckets auto-prune after 1 hour.</li>
                 </ul>
             </section>
 
             <section>
-                <h2>3. Information Strictly Excluded</h2>
-                <p>The Digital Black Box monitoring agent is architected to never collect or transmit:</p>
-                <ul>
-                    <li>Passwords, API keys, environment variables, browser cookies, or credential vaults.</li>
-                    <li>Keystrokes, mouse movements, clipboard contents, screenshots, audio, or video.</li>
-                    <li>Process command-line arguments, file contents, personal documents, or browsing history.</li>
-                    <li>Simulated/synthetic incident records (explicitly rejected server-side by the cloud ingestion Edge Function).</li>
-                </ul>
-            </section>
-
-            <section>
-                <h2>4. Explicit Consent &amp; Opt-In Synchronization</h2>
+                <h2>6. Device Revocation &amp; Local Removal</h2>
                 <p>
-                    Installing the Windows monitoring agent requires explicit operator consent. Cloud synchronization is
-                    disabled by default and only transmits telemetry after an authenticated operator generates a
-                    single-use pairing code and pairs the device.
+                    Operators may rename active devices, rotate credentials, or permanently revoke a device from the
+                    Cloud Console at any time. Revoking a device immediately invalidates all active device credentials
+                    and pending pairing codes and permanently blocks future telemetry ingestion (enforced by a database
+                    trigger preventing reactivation).
+                </p>
+                <p>
+                    <strong>Important:</strong> Revoking a device in the Cloud Console stops new uploads immediately,
+                    but preserves previously recorded historical telemetry and incident snapshots for forensic audit
+                    until purged via retention settings or account deletion, and does not remotely uninstall software
+                    from the workstation. To remove the local agent, local SQLite telemetry, and local credentials,
+                    run <code>uninstall_agent.ps1 -PurgeData</code> on the endpoint.
                 </p>
             </section>
 
             <section>
-                <h2>5. Data Retention &amp; Storage Minimization</h2>
+                <h2>7. Account Deletion &amp; Data Export Rights</h2>
                 <ul>
-                    <li><strong>Local Rolling Buffer:</strong> High-resolution 1-second metrics are retained locally in SQLite for 5 minutes (300 seconds) unless frozen inside an incident snapshot.</li>
-                    <li><strong>Cloud Aggregated Telemetry:</strong> Uploaded approximately once per minute and retained for 14 days by default (user-configurable between 1 and 90 days in Settings &amp; Storage).</li>
-                    <li><strong>Cloud Incidents &amp; Snapshots:</strong> Subject to bounded retention (default 90 days and maximum 250 incidents per device) to prevent unbounded storage growth.</li>
+                    <li><strong>Data Export:</strong> Operators can download structured JSON and PDF forensic investigation reports for any owned cloud incident directly from the Cloud Console.</li>
+                    <li><strong>Account Deletion (Current Process):</strong> Self-service one-click cloud account deletion is not yet available inside the web console. Until self-service deletion is enabled, operators may request full account deletion by contacting <code>[PRIVACY / SUPPORT EMAIL — TO BE COMPLETED BEFORE LAUNCH]</code> from their registered account email. Deleting an account in Supabase Auth cascades deletion across <code>profiles</code>, <code>devices</code>, <code>device_credentials</code>, <code>pairing_codes</code>, <code>telemetry_batches</code>, <code>incidents</code>, <code>incident_events</code>, and <code>incident_snapshots</code>.</li>
                 </ul>
             </section>
 
             <section>
-                <h2>6. Multi-Tenant Security &amp; Isolation</h2>
+                <h2>8. Multi-Tenant Isolation &amp; Security Controls</h2>
                 <p>
                     Every exposed customer table enforces PostgreSQL Row Level Security (RLS) scoped strictly to the
-                    authenticated account owner (<code>auth.uid()</code>). Anonymous database access is revoked. Device
-                    ingestion authenticates with per-device revocable credentials stored only as cryptographic hashes
-                    server-side and restricted to user-only file permissions locally.
+                    authenticated account owner (<code>auth.uid()</code>), with anonymous database access revoked.
+                    Device ingestion authenticates using revocable per-device keys stored only as SHA-256 hashes
+                    server-side and restricted to current-user NTFS file permissions (<code>icacls</code>) locally.
+                    In public cloud deployment mode (<code>APP_MODE=cloud_public</code>), local workstation storage and
+                    local telemetry endpoints are completely disabled.
                 </p>
             </section>
 
             <section>
-                <h2>7. Subprocessors &amp; Infrastructure</h2>
-                <p>
-                    Digital Black Box relies on Supabase (authentication, PostgreSQL database, and Edge Functions) and
-                    the operator's configured HTTPS web hosting provider (such as Render) to serve the web console.
-                </p>
-            </section>
-
-            <section>
-                <h2>8. Operator Controls &amp; Deletion</h2>
-                <p>
-                    Operators may rename devices, rotate credentials, permanently revoke compromised devices, trigger
-                    retention purges from Settings &amp; Storage, and cleanly uninstall the local agent with
-                    <code>-PurgeData</code> to remove local SQLite buffers and stored device credentials.
-                </p>
+                <h2>9. Infrastructure Subprocessors &amp; External Requests</h2>
+                <ul>
+                    <li><strong>Supabase:</strong> Authentication, email verification/password reset delivery, PostgreSQL database storage, and serverless Edge Functions (project region configured by operator).</li>
+                    <li><strong>Web Hosting Provider:</strong> HTTPS WSGI hosting (e.g., Render) serving the public website and authenticated web console, which processes standard HTTPS connection logs.</li>
+                    <li><strong>Self-Hosted Typography (Zero External Font CDNs):</strong> UI fonts (Chakra Petch, JetBrains Mono, and Inter under SIL Open Font License 1.1) are self-hosted directly from <code>/static/fonts/</code>; browsers do not contact Google Fonts or external third-party font CDNs.</li>
+                </ul>
             </section>
         </article>
     </div>

@@ -69,6 +69,7 @@ class CloudConfig:
     force_https: Optional[bool] = None
     trust_proxy_count: Optional[int] = None
     rate_limit_enabled: bool = True
+    public_signup_enabled: Optional[bool] = None
 
     def __post_init__(self) -> None:
         self.supabase_url = (self.supabase_url or "").strip().rstrip("/")
@@ -91,6 +92,11 @@ class CloudConfig:
         else:
             self.trust_proxy_count = max(0, min(5, int(self.trust_proxy_count)))
         self.rate_limit_enabled = bool(self.rate_limit_enabled)
+        if self.public_signup_enabled is None:
+            # Closed Beta default: public registration disabled in cloud_public mode
+            self.public_signup_enabled = not self.is_public_cloud
+        else:
+            self.public_signup_enabled = bool(self.public_signup_enabled)
 
     @property
     def is_public_cloud(self) -> bool:
@@ -153,6 +159,12 @@ class CloudConfig:
             except ValueError:
                 trust_proxy_val = 0
         rate_limit_raw = env.get("APP_RATE_LIMIT_ENABLED", "1")
+        public_signup_raw = env.get("PUBLIC_SIGNUP_ENABLED")
+        public_signup_val: Optional[bool] = (
+            _is_truthy(public_signup_raw)
+            if (public_signup_raw is not None and public_signup_raw.strip() != "")
+            else None
+        )
         return cls(
             supabase_url=env.get("SUPABASE_URL", ""),
             supabase_publishable_key=env.get("SUPABASE_PUBLISHABLE_KEY", ""),
@@ -164,4 +176,5 @@ class CloudConfig:
             force_https=force_https_val,
             trust_proxy_count=trust_proxy_val,
             rate_limit_enabled=_is_truthy(rate_limit_raw),
+            public_signup_enabled=public_signup_val,
         )

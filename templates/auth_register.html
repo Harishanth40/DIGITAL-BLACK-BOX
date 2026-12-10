@@ -4,10 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>DIGITAL BLACK BOX // Register Operator Account</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=JetBrains+Mono:wght@300;400;500;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/css/blackbox.css">
+    <link rel="stylesheet" href="/static/css/fonts.css?v=5.1">
+    <link rel="stylesheet" href="/static/css/blackbox.css?v=5.1">
 </head>
 <body class="forensic-theme">
     <div class="grid-background"></div>
@@ -55,6 +53,19 @@
                     <div class="forensic-alert info">{{ info }}</div>
                     {% endif %}
 
+                    {% if closed_beta or not public_signup_enabled %}
+                    <div class="forensic-alert warn" role="note">
+                        <strong>CLOSED BETA — PUBLIC REGISTRATION DISABLED:</strong>
+                        Digital Black Box is currently operating in an invite-only closed beta. New public signups are
+                        disabled at both the application and authentication layers.
+                    </div>
+                    <p class="auth-helper-text" style="margin: 0.85rem 0 1.15rem 0;">
+                        Already have an existing or invited operator account? Sign in below to access your multi-tenant Cloud Console.
+                    </p>
+                    <a href="/auth/login" class="btn-report-gen auth-submit-btn" style="display:block; text-align:center; text-decoration:none;">
+                        [ SIGN IN WITH EXISTING ACCOUNT ]
+                    </a>
+                    {% else %}
                     <form method="POST" action="/auth/register" class="forensic-form">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
@@ -70,10 +81,19 @@
                         <label class="forensic-label" for="confirm_password">CONFIRM PASSWORD</label>
                         <input class="forensic-input" id="confirm_password" name="confirm_password" type="password" required minlength="8" autocomplete="new-password">
 
+                        <p class="auth-helper-text" style="margin: 0.75rem 0 0.85rem 0; font-size: 0.78rem; line-height: 1.5; border-left: 2px solid var(--accent-amber); padding-left: 0.65rem;">
+                            Before creating an account, review our
+                            <a href="/terms" target="_blank" rel="noopener" style="color: var(--accent-cyan);">Terms of Service (Draft)</a>
+                            and
+                            <a href="/privacy" target="_blank" rel="noopener" style="color: var(--accent-cyan);">Privacy Policy (Draft)</a>.
+                            Install the monitoring agent only on devices you own or are explicitly authorized to monitor.
+                        </p>
+
                         <button type="submit" class="btn-report-gen auth-submit-btn">
                             [ CREATE ACCOUNT &amp; SEND VERIFICATION ]
                         </button>
                     </form>
+                    {% endif %}
 
                     <div class="auth-footer-links">
                         <a href="/auth/login">Already registered? Sign In</a>

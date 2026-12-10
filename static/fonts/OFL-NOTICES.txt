@@ -1,0 +1,24 @@
+SELF-HOSTED FONT LICENSE NOTICES (SIL OPEN FONT LICENSE 1.1)
+============================================================
+
+All WOFF2 font files in this directory are redistributed unmodified under the
+SIL Open Font License, Version 1.1 (OFL-1.1), sourced via @fontsource packages:
+
+1. Chakra Petch (chakra-petch-{400,500,600,700}.woff2)
+   Copyright 2018 The Chakra Petch Project Authors (Cadson Demak)
+   License: SIL Open Font License 1.1 (https://openfontlicense.org/)
+
+2. JetBrains Mono (jetbrains-mono-{400,500,700}.woff2)
+   Copyright 2020 The JetBrains Mono Project Authors (JetBrains s.r.o.)
+   License: SIL Open Font License 1.1 (https://openfontlicense.org/)
+
+3. Inter (inter-{400,500,600}.woff2)
+   Copyright 2020 The Inter Project Authors (Rasmus Andersson)
+   License: SIL Open Font License 1.1 (https://openfontlicense.org/)
+
+Full SIL OFL 1.1 summary:
+Permission is granted, free of charge, to use, study, copy, merge, embed,
+modify, redistribute, and sell modified and unmodified copies of the Font
+Software, subject to preserving copyright/license notices and not selling
+the Font Software by itself. The Font Software is provided "AS IS", without
+warranty of any kind.

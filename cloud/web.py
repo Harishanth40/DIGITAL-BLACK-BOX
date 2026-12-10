@@ -201,6 +201,7 @@ def create_cloud_blueprint() -> Blueprint:
             "cloud_authenticated": is_authenticated,
             "cloud_user": auth_session.get("user") if is_authenticated else None,
             "is_public_cloud": bool(current_app.config.get("IS_PUBLIC_CLOUD", False)),
+            "public_signup_enabled": bool(cfg.public_signup_enabled),
             "app_mode": str(current_app.config.get("APP_MODE", "local")),
             "app_version": str(current_app.config.get("APP_VERSION", "5.0.0")),
             "agent_version": AGENT_BUNDLE_VERSION,
@@ -266,6 +267,30 @@ def create_cloud_blueprint() -> Blueprint:
 
     @bp.route("/auth/register", methods=["GET", "POST"])
     def register():
+        if not _get_client().config.public_signup_enabled:
+            if request.method == "POST" and (
+                request.is_json
+                or request.accept_mimetypes.best_match(["application/json", "text/html"])
+                == "application/json"
+            ):
+                return (
+                    jsonify(
+                        {
+                            "error": "Closed Beta: Public account registration is disabled. Sign in with an existing or invited account.",
+                            "closed_beta": True,
+                        }
+                    ),
+                    403,
+                )
+            return (
+                render_template(
+                    "auth_register.html",
+                    closed_beta=True,
+                    info="Closed Beta — Invite-Only Access: Public account registration is currently disabled.",
+                ),
+                403,
+            )
+
         error = None
         info = None
         email_val = ""

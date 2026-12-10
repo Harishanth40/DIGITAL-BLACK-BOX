@@ -17,6 +17,8 @@ services:
         value: "3.12.7"
       - key: APP_MODE
         value: "cloud_public"
+      - key: PUBLIC_SIGNUP_ENABLED
+        value: "false"
       - key: FORCE_HTTPS
         value: "1"
       - key: TRUST_PROXY_COUNT

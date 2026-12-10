@@ -60,6 +60,7 @@ class TestPhase5ProductionIsolationAndSecurity(unittest.TestCase):
         force_https: bool = False,
         trust_proxy_count: int = 1,
         rate_limit_enabled: bool = True,
+        public_signup_enabled=None,
         db_path: str = "",
     ):
         cfg = CloudConfig(
@@ -70,6 +71,7 @@ class TestPhase5ProductionIsolationAndSecurity(unittest.TestCase):
             force_https=force_https,
             trust_proxy_count=trust_proxy_count,
             rate_limit_enabled=rate_limit_enabled,
+            public_signup_enabled=public_signup_enabled,
         )
         client = SupabaseClient(config=cfg, transport=self.backend.transport)
         return app_module.create_app(
@@ -182,7 +184,9 @@ class TestPhase5ProductionIsolationAndSecurity(unittest.TestCase):
         landing_html = c.get("/", base_url="https://blackbox.example.com").get_data(as_text=True)
         self.assertIn("DEMO PREVIEW", landing_html)
         self.assertIn("ILLUSTRATIVE DEMO PREVIEW", landing_html)
-        self.assertIn("/auth/register", landing_html)
+        # Default cloud_public Closed Beta mode replaces Create Account with Closed Beta notice
+        self.assertIn("CLOSED BETA", landing_html)
+        self.assertNotIn("CREATE OPERATOR ACCOUNT", landing_html)
         self.assertIn("/auth/login", landing_html)
         self.assertIn("/download", landing_html)
         # Never fabricate customer testimonials or fake customer counts
@@ -191,15 +195,138 @@ class TestPhase5ProductionIsolationAndSecurity(unittest.TestCase):
 
         privacy_html = c.get("/privacy", base_url="https://blackbox.example.com").get_data(as_text=True)
         self.assertIn("DRAFT DOCUMENT", privacy_html)
-        self.assertIn("FOR LEGAL REVIEW BEFORE PUBLIC PUBLICATION", privacy_html)
+        self.assertIn("FOR OPERATOR &amp; LEGAL REVIEW BEFORE PUBLIC PUBLICATION", privacy_html)
         self.assertIn("Row Level Security", privacy_html)
         self.assertIn("14 days", privacy_html)
+        self.assertIn("dbb_session", privacy_html)
+        self.assertIn("monitoring_consent.json", privacy_html)
+        self.assertIn("uninstall_agent.ps1 -PurgeData", privacy_html)
+        self.assertIn("Self-service one-click cloud account deletion is not yet available", privacy_html)
+        self.assertIn("TO BE COMPLETED BEFORE LAUNCH", privacy_html)
+        self.assertIn("Self-Hosted Typography", privacy_html)
 
         terms_html = c.get("/terms", base_url="https://blackbox.example.com").get_data(as_text=True)
         self.assertIn("DRAFT TERMS", terms_html)
-        self.assertIn("FOR LEGAL REVIEW BEFORE PUBLIC PUBLICATION", terms_html)
+        self.assertIn("FOR OPERATOR &amp; LEGAL REVIEW BEFORE PUBLIC PUBLICATION", terms_html)
         self.assertIn("CONFIRMED", terms_html)
+        self.assertIn("OBSERVED", terms_html)
         self.assertIn("SUSPECTED", terms_html)
+        self.assertIn("Customer Responsibilities", terms_html)
+        self.assertIn("Permanent Device Revocation", terms_html)
+        self.assertIn("TO BE COMPLETED BEFORE LAUNCH", terms_html)
+
+        # Ensure zero fabricated company registration claims appear in legal drafts
+        for combined in (privacy_html, terms_html):
+            for fabricated_corp in ("Inc.", "LLC", "Pvt. Ltd.", "CIN:", "EIN:", "SOC 2 Type II", "ISO 27001 certified"):
+                self.assertNotIn(fabricated_corp, combined)
+
+        # Verify users can directly access both policies during registration when signup is enabled
+        open_app = self._make_public_app(public_signup_enabled=True)
+        c_open = open_app.test_client()
+        open_landing = c_open.get("/", base_url="https://blackbox.example.com").get_data(as_text=True)
+        self.assertIn("/auth/register", open_landing)
+        reg_res = c_open.get("/auth/register", base_url="https://blackbox.example.com")
+        self.assertEqual(reg_res.status_code, 200)
+        reg_html = reg_res.get_data(as_text=True)
+        self.assertIn('href="/privacy"', reg_html)
+        self.assertIn('href="/terms"', reg_html)
+        self.assertIn("Privacy Policy (Draft)", reg_html)
+        self.assertIn("Terms of Service (Draft)", reg_html)
+
+    def test_closed_beta_disables_public_signup_while_preserving_existing_login(self):
+        pub_app = self._make_public_app()  # cloud_public defaults PUBLIC_SIGNUP_ENABLED=False
+        self.assertFalse(pub_app.config["CLOUD_CLIENT"].config.public_signup_enabled)
+        c = pub_app.test_client()
+
+        # Readiness probe reflects public_signup_enabled=False
+        rz = c.get("/readyz", base_url="https://blackbox.example.com").get_json()
+        self.assertFalse(rz["checks"]["public_signup_enabled"])
+
+        # GET /auth/register returns 403 Closed Beta notice with no signup form
+        get_reg = c.get("/auth/register", base_url="https://blackbox.example.com")
+        self.assertEqual(get_reg.status_code, 403)
+        get_reg_html = get_reg.get_data(as_text=True)
+        self.assertIn("CLOSED BETA", get_reg_html)
+        self.assertNotIn('action="/auth/register"', get_reg_html)
+        self.assertIn('href="/privacy"', get_reg_html)
+        self.assertIn('href="/terms"', get_reg_html)
+
+        # POST /auth/register (form & JSON) returns 403 and NEVER calls Supabase sign_up
+        before_users = set(self.backend.users_by_email.keys())
+        post_form = c.post(
+            "/auth/register",
+            data={
+                "email": "intruder@example.com",
+                "password": "SomePassword!123",
+                "confirm_password": "SomePassword!123",
+            },
+            base_url="https://blackbox.example.com",
+        )
+        self.assertEqual(post_form.status_code, 403)
+        post_json = c.post(
+            "/auth/register",
+            json={"email": "intruder2@example.com", "password": "SomePassword!123"},
+            base_url="https://blackbox.example.com",
+        )
+        self.assertEqual(post_json.status_code, 403)
+        self.assertTrue(post_json.get_json().get("closed_beta"))
+        self.assertEqual(set(self.backend.users_by_email.keys()), before_users)
+
+        # Login page hides Create Operator Account and displays Closed Beta notice
+        login_html = c.get("/auth/login", base_url="https://blackbox.example.com").get_data(as_text=True)
+        self.assertIn("CLOSED BETA", login_html)
+        self.assertNotIn("Create Operator Account", login_html)
+
+        # Existing account login & protected Cloud Console access remain fully operational
+        self._login(c, "alice@example.com", "StrongPass!123")
+        cloud_res = c.get("/cloud", base_url="https://blackbox.example.com")
+        self.assertEqual(cloud_res.status_code, 200)
+        overview_res = c.get("/api/cloud/overview", base_url="https://blackbox.example.com")
+        self.assertEqual(overview_res.status_code, 200)
+
+    def test_self_hosted_fonts_zero_google_cdn_and_strict_csp(self):
+        fonts_dir = os.path.join(ROOT, "static", "fonts")
+        expected_fonts = [
+            "chakra-petch-400.woff2",
+            "chakra-petch-500.woff2",
+            "chakra-petch-600.woff2",
+            "chakra-petch-700.woff2",
+            "jetbrains-mono-400.woff2",
+            "jetbrains-mono-500.woff2",
+            "jetbrains-mono-700.woff2",
+            "inter-400.woff2",
+            "inter-500.woff2",
+            "inter-600.woff2",
+        ]
+        for fn in expected_fonts:
+            fpath = os.path.join(fonts_dir, fn)
+            self.assertTrue(os.path.isfile(fpath), f"Missing self-hosted font {fn}")
+            with open(fpath, "rb") as fh:
+                self.assertEqual(fh.read(4), b"wOF2", f"Invalid WOFF2 file {fn}")
+        self.assertTrue(os.path.isfile(os.path.join(fonts_dir, "OFL-NOTICES.txt")))
+        self.assertTrue(os.path.isfile(os.path.join(ROOT, "static", "css", "fonts.css")))
+
+        # Zero external Google Fonts links in any HTML template
+        templates_dir = os.path.join(ROOT, "templates")
+        for fn in os.listdir(templates_dir):
+            if fn.endswith(".html"):
+                with open(os.path.join(templates_dir, fn), "r", encoding="utf-8") as fh:
+                    txt = fh.read()
+                self.assertNotIn("fonts.googleapis.com", txt, f"External Google Fonts link found in {fn}")
+                self.assertNotIn("fonts.gstatic.com", txt, f"External Google Fonts link found in {fn}")
+
+        # CSP header must not allow external font CDNs, and static font endpoint serves WOFF2
+        pub_app = self._make_public_app()
+        c = pub_app.test_client()
+        res = c.get("/", base_url="https://blackbox.example.com")
+        csp = res.headers.get("Content-Security-Policy", "")
+        self.assertNotIn("fonts.googleapis.com", csp)
+        self.assertNotIn("fonts.gstatic.com", csp)
+        self.assertIn("font-src 'self' data:", csp)
+
+        with c.get("/static/fonts/chakra-petch-400.woff2", base_url="https://blackbox.example.com") as font_res:
+            self.assertEqual(font_res.status_code, 200)
+            self.assertEqual(font_res.data[:4], b"wOF2")
 
     def test_production_secret_fail_closed_https_hsts_csp_proxy_and_safe_errors(self):
         cfg = CloudConfig(
@@ -521,6 +648,8 @@ class TestPhase5ProductionIsolationAndSecurity(unittest.TestCase):
             self.assertIn("-AcceptConsent", installer_ps1)
             self.assertIn("icacls", installer_ps1)
             self.assertIn("Register-ScheduledTask", installer_ps1)
+            self.assertIn('[string]$DeviceLabel = "Workstation"', installer_ps1)
+            self.assertNotIn("$DeviceLabel = $env:COMPUTERNAME", installer_ps1)
 
             uninstaller_ps1 = zf.read("uninstall_agent.ps1").decode("utf-8")
             self.assertIn("Unregister-ScheduledTask", uninstaller_ps1)
@@ -812,6 +941,8 @@ class TestPhase5ProductionIsolationAndSecurity(unittest.TestCase):
         self.assertIn("gunicorn wsgi:application", render_yaml)
         self.assertIn("healthCheckPath: /healthz", render_yaml)
         self.assertIn('value: "cloud_public"', render_yaml)
+        self.assertIn("PUBLIC_SIGNUP_ENABLED", render_yaml)
+        self.assertIn('value: "false"', render_yaml)
         self.assertIn("generateValue: true", render_yaml)
         self.assertIn("sync: false", render_yaml)
         self.assertNotIn("SUPABASE_SERVICE_ROLE_KEY", render_yaml)
@@ -820,6 +951,7 @@ class TestPhase5ProductionIsolationAndSecurity(unittest.TestCase):
         # Dockerfile & .dockerignore & Procfile & requirements.txt
         dockerfile = _read("Dockerfile")
         self.assertIn("APP_MODE=cloud_public", dockerfile)
+        self.assertIn("PUBLIC_SIGNUP_ENABLED=false", dockerfile)
         self.assertIn("USER appuser", dockerfile)
         self.assertIn("gunicorn wsgi:application", dockerfile)
         self.assertIn("/healthz", dockerfile)
@@ -838,6 +970,7 @@ class TestPhase5ProductionIsolationAndSecurity(unittest.TestCase):
         # .env.example MUST contain placeholders only (never real keys/project refs)
         env_example = _read(".env.example")
         self.assertIn("APP_MODE=local", env_example)
+        self.assertIn("PUBLIC_SIGNUP_ENABLED=false", env_example)
         self.assertIn("SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co", env_example)
         self.assertIn("SUPABASE_PUBLISHABLE_KEY=YOUR_SUPABASE_PUBLISHABLE_KEY", env_example)
         self.assertIn("FLASK_SECRET_KEY=REPLACE_WITH_64_HEX_SECRET_KEY", env_example)

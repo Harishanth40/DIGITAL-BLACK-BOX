@@ -4,10 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>DIGITAL BLACK BOX // Operator Sign In</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=JetBrains+Mono:wght@300;400;500;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/css/blackbox.css">
+    <link rel="stylesheet" href="/static/css/fonts.css?v=5.1">
+    <link rel="stylesheet" href="/static/css/blackbox.css?v=5.1">
 </head>
 <body class="forensic-theme">
     <div class="grid-background"></div>
@@ -47,6 +45,12 @@
                     </div>
                     {% endif %}
 
+                    {% if not public_signup_enabled %}
+                    <div class="forensic-alert info" role="note">
+                        <strong>CLOSED BETA — INVITE-ONLY ACCESS:</strong> Public account registration is currently disabled. Sign in with an existing or invited operator account.
+                    </div>
+                    {% endif %}
+
                     {% if error %}
                     <div class="forensic-alert error">{{ error }}</div>
                     {% endif %}
@@ -79,7 +83,11 @@
                     {% endif %}
 
                     <div class="auth-footer-links">
+                        {% if public_signup_enabled %}
                         <a href="/auth/register">Create Operator Account</a>
+                        {% else %}
+                        <span style="color: var(--accent-amber); font-family: var(--font-mono); font-size: 0.78rem;">Closed Beta (Invite Only)</span>
+                        {% endif %}
                         <a href="/auth/reset-password">Reset Password</a>
                         <a href="/privacy">Privacy (Draft)</a>
                         <a href="/terms">Terms (Draft)</a>

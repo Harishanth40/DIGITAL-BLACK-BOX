@@ -25,7 +25,7 @@ param(
     [string]$SupabaseUrl = "",
     [string]$PublishableKey = "",
     [string]$PairingCode = "",
-    [string]$DeviceLabel = $env:COMPUTERNAME,
+    [string]$DeviceLabel = "Workstation",
     [string]$PythonExe = "",
     [switch]$AcceptConsent,
     [switch]$EnableStartup,
