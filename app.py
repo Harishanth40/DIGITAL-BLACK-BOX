@@ -29,6 +29,20 @@ _CSP_POLICY = (
     "form-action 'self'"
 )
 
+# Narrowly scoped CSP applied ONLY on /cloud/billing when RAZORPAY_TEST_MODE_ENABLED=true
+_BILLING_RAZORPAY_CSP_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self' https://checkout.razorpay.com; "
+    "style-src 'self' 'unsafe-inline'; "
+    "font-src 'self' data:; "
+    "img-src 'self' data: blob: https://checkout.razorpay.com https://cdn.razorpay.com; "
+    "connect-src 'self' https://api.razorpay.com https://lumberjack.razorpay.com; "
+    "frame-src 'self' https://api.razorpay.com https://checkout.razorpay.com; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
+
 _SAFE_ERROR_COPY: Dict[int, tuple] = {
     400: ("Bad Request", "The request could not be validated. Please check your input and try again."),
     403: ("Access Denied", "You do not have permission to access this resource."),
@@ -165,12 +179,25 @@ def create_app(
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        allow_rzp_checkout = (
+            request.path == "/cloud/billing"
+            and bool(resolved_client.config.razorpay_test_mode_enabled)
+            and resolved_client.config.billing_environment != "production"
+        )
         response.headers.setdefault(
             "Permissions-Policy",
-            "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+            'camera=(), microphone=(), geolocation=(), payment=(self "https://checkout.razorpay.com" "https://api.razorpay.com"), usb=()'
+            if allow_rzp_checkout
+            else "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
         )
-        response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
-        response.headers.setdefault("Content-Security-Policy", _CSP_POLICY)
+        response.headers.setdefault(
+            "Cross-Origin-Opener-Policy",
+            "same-origin-allow-popups" if allow_rzp_checkout else "same-origin",
+        )
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            _BILLING_RAZORPAY_CSP_POLICY if allow_rzp_checkout else _CSP_POLICY,
+        )
         if request.is_secure or flask_app.config["FORCE_HTTPS"]:
             response.headers.setdefault(
                 "Strict-Transport-Security",

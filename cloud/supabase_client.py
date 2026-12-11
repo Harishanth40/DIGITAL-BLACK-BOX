@@ -12,6 +12,15 @@ HttpTransport = Callable[
 ]
 
 
+def is_opaque_supabase_key(key: str) -> bool:
+    """
+    Returns True for modern opaque Supabase API keys (`sb_publishable_*` / `sb_secret_*`).
+    Opaque API keys MUST be sent via the `apikey` header and NEVER as `Authorization: Bearer`.
+    """
+    clean = str(key or "").strip()
+    return clean.startswith(("sb_publishable_", "sb_secret_"))
+
+
 class SupabaseError(Exception):
     def __init__(
         self,
@@ -242,7 +251,12 @@ class SupabaseClient:
     def _auth_headers(
         self, access_token: str, extra: Optional[Dict[str, str]] = None
     ) -> Dict[str, str]:
-        headers = {"Authorization": f"Bearer {access_token}"}
+        clean_token = str(access_token or "").strip()
+        if is_opaque_supabase_key(clean_token):
+            raise ValueError(
+                "Opaque Supabase API keys (sb_publishable_*/sb_secret_*) must be passed in the apikey header, never as Authorization Bearer."
+            )
+        headers = {"Authorization": f"Bearer {clean_token}"}
         if extra:
             headers.update(extra)
         return headers
@@ -372,6 +386,31 @@ class SupabaseClient:
             }
         )
         url = f"{self.config.supabase_url}/rest/v1/subscription_audit_logs?{query}"
+        try:
+            _, _, rows = self._request_json(
+                "GET", url, headers=self._auth_headers(access_token)
+            )
+            return rows if isinstance(rows, list) else []
+        except SupabaseError as exc:
+            if self._is_missing_phase6a_table_error(exc):
+                return []
+            raise
+
+    def list_payment_transactions(
+        self, access_token: str, limit: int = 25
+    ) -> List[Dict[str, Any]]:
+        """
+        Read-only RLS-scoped customer payment history (`payment_transactions`).
+        Falls back to `[]` ONLY if Phase 6B table is not yet deployed (`42P01`/`PGRST205`).
+        """
+        query = urllib.parse.urlencode(
+            {
+                "select": "id,owner_id,plan_code,billing_provider,is_test_mode,provider_plan_id,provider_subscription_id,provider_invoice_id,provider_payment_id,amount_minor,currency_code,status,signature_verified,provider_status_verified,failure_code,failure_reason,created_at,updated_at",
+                "order": "created_at.desc",
+                "limit": str(max(1, min(100, int(limit)))),
+            }
+        )
+        url = f"{self.config.supabase_url}/rest/v1/payment_transactions?{query}"
         try:
             _, _, rows = self._request_json(
                 "GET", url, headers=self._auth_headers(access_token)
@@ -783,6 +822,66 @@ class SupabaseClient:
                 "action": "enforce_retention",
                 "retention_days": retention_days,
                 "incident_retention_days": incident_retention_days,
+            },
+            headers=self._auth_headers(access_token),
+        )
+        return data if isinstance(data, dict) else {}
+
+    def create_razorpay_subscription(
+        self,
+        access_token: str,
+        plan_code: str,
+    ) -> Dict[str, Any]:
+        _, _, data = self._request_json(
+            "POST",
+            self.config.billing_checkout_endpoint,
+            payload={
+                "action": "create_subscription",
+                "plan_code": str(plan_code or "").strip().upper(),
+            },
+            headers=self._auth_headers(access_token),
+        )
+        return data if isinstance(data, dict) else {}
+
+    def verify_razorpay_payment(
+        self,
+        access_token: str,
+        *,
+        razorpay_payment_id: str,
+        razorpay_subscription_id: str,
+        razorpay_signature: str,
+    ) -> Dict[str, Any]:
+        _, _, data = self._request_json(
+            "POST",
+            self.config.billing_checkout_endpoint,
+            payload={
+                "action": "verify_payment",
+                "razorpay_payment_id": str(razorpay_payment_id or "").strip(),
+                "razorpay_subscription_id": str(razorpay_subscription_id or "").strip(),
+                "razorpay_signature": str(razorpay_signature or "").strip(),
+            },
+            headers=self._auth_headers(access_token),
+        )
+        return data if isinstance(data, dict) else {}
+
+    def record_razorpay_payment_failure(
+        self,
+        access_token: str,
+        *,
+        razorpay_subscription_id: str,
+        razorpay_payment_id: str = "",
+        error_code: str = "",
+        error_description: str = "",
+    ) -> Dict[str, Any]:
+        _, _, data = self._request_json(
+            "POST",
+            self.config.billing_checkout_endpoint,
+            payload={
+                "action": "record_failure",
+                "razorpay_subscription_id": str(razorpay_subscription_id or "").strip(),
+                "razorpay_payment_id": str(razorpay_payment_id or "").strip(),
+                "error_code": str(error_code or "CHECKOUT_PAYMENT_FAILED").strip()[:80],
+                "error_description": str(error_description or "").strip()[:300],
             },
             headers=self._auth_headers(access_token),
         )

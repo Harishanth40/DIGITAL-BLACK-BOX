@@ -29,6 +29,14 @@ from cloud.dashboard import (
     parse_iso_utc,
     resolve_time_range,
 )
+from cloud.payments import (
+    format_payment_transaction_for_ui,
+    is_valid_hex_sha256,
+    is_valid_razorpay_payment_id,
+    is_valid_razorpay_subscription_id,
+    validate_paid_plan_code,
+    validate_razorpay_test_key_id,
+)
 from cloud.reconstruction import (
     build_cloud_incident_reconstruction,
     is_simulated_incident_record,
@@ -773,6 +781,10 @@ def create_cloud_blueprint() -> Blueprint:
             active_nav="billing",
             page_title="Billing & Plan",
             plans=ordered_plans(load_plan_catalog()),
+            razorpay_test_mode_enabled=bool(
+                _get_client().config.razorpay_test_mode_enabled
+                and _get_client().config.billing_environment != "production"
+            ),
         )
 
     @bp.route("/api/cloud/billing", methods=["GET"])
@@ -787,22 +799,244 @@ def create_cloud_blueprint() -> Blueprint:
             devices = client.list_devices(token)
             entitlement, catalog = _resolve_account_entitlements(token, user_id, devices=devices)
             audit_logs = client.list_subscription_audit_logs(token, limit=15)
+            raw_txs = client.list_payment_transactions(token, limit=25)
+            payment_transactions = [format_payment_transaction_for_ui(tx) for tx in raw_txs]
             cur_plan = catalog.get(entitlement["plan_code"], catalog["FREE"])
             capacity_est = estimate_plan_storage_and_capacity(cur_plan)
+            rzp_test_enabled = bool(
+                client.config.razorpay_test_mode_enabled
+                and client.config.billing_environment != "production"
+            )
             return jsonify(
                 {
-                    "is_mock_billing": True,
-                    "payments_enabled": False,
-                    "mock_notice": "Closed Beta — Mock billing preview only. No payment methods are stored and no charges are collected.",
+                    "is_mock_billing": not rzp_test_enabled,
+                    "billing_environment": client.config.billing_environment,
+                    "payments_enabled": False,  # Real live payments remain disabled in Phase 6B
+                    "payments_test_mode_enabled": rzp_test_enabled,
+                    "payment_provider": "RAZORPAY_TEST" if rzp_test_enabled else "DISABLED",
+                    "beta_complimentary_protected": bool(entitlement.get("beta_grandfathered")),
+                    "mock_notice": (
+                        "Razorpay Test Mode active — test payments only, zero real money charged. Existing BETA_GRANDFATHERED PRO access is preserved."
+                        if rzp_test_enabled
+                        else "Closed Beta — Mock billing preview only. No payment methods are stored and no charges are collected."
+                    ),
                     "entitlement": entitlement,
                     "plans": ordered_plans(catalog),
                     "capacity_estimate": capacity_est,
+                    "payment_transactions": payment_transactions,
                     "mock_invoices": [],
                     "audit_logs": audit_logs,
                 }
             )
         except SupabaseError as exc:
             return jsonify({"error": exc.message}), exc.status_code
+
+    @bp.route("/api/cloud/billing/checkout/create", methods=["POST"])
+    @cloud_login_required(api=True)
+    def api_cloud_billing_checkout_create():
+        if not _validate_csrf():
+            return jsonify({"error": "Invalid CSRF token."}), 400
+        auth_session = get_valid_cloud_session()
+        assert auth_session is not None
+        client = _get_client()
+        if client.config.billing_environment == "production":
+            return (
+                jsonify(
+                    {
+                        "error": "Test-mode payments are blocked in production environments.",
+                        "error_code": "TEST_PAYMENTS_BLOCKED_IN_PRODUCTION",
+                    }
+                ),
+                403,
+            )
+        if not client.config.razorpay_test_mode_enabled:
+            return (
+                jsonify(
+                    {
+                        "error": "Razorpay test-mode checkout is disabled in this environment.",
+                        "error_code": "PAYMENTS_DISABLED",
+                    }
+                ),
+                503,
+            )
+        user_id = auth_session["user"]["id"]
+        allowed, retry_after = _check_rate_limit(
+            "billing_checkout_create", limit=10, window_seconds=60, subject=user_id
+        )
+        if not allowed:
+            return (
+                jsonify({"error": "Too many checkout requests. Please wait briefly before retrying."}),
+                429,
+                {"Retry-After": str(retry_after)},
+            )
+        raw_json = request.get_json(silent=True)
+        body = raw_json if isinstance(raw_json, dict) else {}
+        try:
+            plan_code = validate_paid_plan_code(str(body.get("plan_code") or ""))
+        except ValueError as exc:
+            return jsonify({"error": str(exc), "error_code": "INVALID_PLAN_CODE"}), 400
+
+        token = auth_session["access_token"]
+        try:
+            entitlement, _ = _resolve_account_entitlements(token, user_id)
+            if entitlement.get("beta_grandfathered") and plan_code == "PRO":
+                return (
+                    jsonify(
+                        {
+                            "error": "Your account already includes complimentary Closed Beta PRO access. No payment is required for PRO.",
+                            "error_code": "BETA_ALREADY_HAS_COMPLIMENTARY_PRO",
+                        }
+                    ),
+                    409,
+                )
+            checkout = client.create_razorpay_subscription(token, plan_code)
+            try:
+                validate_razorpay_test_key_id(str(checkout.get("key_id") or ""))
+            except ValueError as key_exc:
+                return (
+                    jsonify(
+                        {
+                            "error": str(key_exc),
+                            "error_code": "LIVE_PAYMENTS_FORBIDDEN",
+                        }
+                    ),
+                    403,
+                )
+            return jsonify(checkout), (200 if checkout.get("reused_existing") else 201)
+        except SupabaseError as exc:
+            return (
+                jsonify({"error": exc.message, "error_code": exc.error_code or "CHECKOUT_CREATE_FAILED"}),
+                exc.status_code,
+            )
+
+    @bp.route("/api/cloud/billing/checkout/verify", methods=["POST"])
+    @cloud_login_required(api=True)
+    def api_cloud_billing_checkout_verify():
+        if not _validate_csrf():
+            return jsonify({"error": "Invalid CSRF token."}), 400
+        auth_session = get_valid_cloud_session()
+        assert auth_session is not None
+        client = _get_client()
+        if client.config.billing_environment == "production":
+            return (
+                jsonify(
+                    {
+                        "error": "Test-mode payment verification is blocked in production environments.",
+                        "error_code": "TEST_PAYMENTS_BLOCKED_IN_PRODUCTION",
+                    }
+                ),
+                403,
+            )
+        if not client.config.razorpay_test_mode_enabled:
+            return (
+                jsonify(
+                    {
+                        "error": "Razorpay test-mode verification is disabled in this environment.",
+                        "error_code": "PAYMENTS_DISABLED",
+                    }
+                ),
+                503,
+            )
+        user_id = auth_session["user"]["id"]
+        allowed, retry_after = _check_rate_limit(
+            "billing_checkout_verify", limit=15, window_seconds=60, subject=user_id
+        )
+        if not allowed:
+            return (
+                jsonify({"error": "Too many payment verification attempts. Please retry shortly."}),
+                429,
+                {"Retry-After": str(retry_after)},
+            )
+        raw_json = request.get_json(silent=True)
+        body = raw_json if isinstance(raw_json, dict) else {}
+        payment_id = str(body.get("razorpay_payment_id") or "").strip()
+        subscription_id = str(body.get("razorpay_subscription_id") or "").strip()
+        signature = str(body.get("razorpay_signature") or "").strip()
+        if not (
+            is_valid_razorpay_payment_id(payment_id)
+            and is_valid_razorpay_subscription_id(subscription_id)
+            and is_valid_hex_sha256(signature)
+        ):
+            return (
+                jsonify(
+                    {
+                        "error": "Valid razorpay_payment_id, razorpay_subscription_id, and 64-char hex razorpay_signature are required.",
+                        "error_code": "MISSING_OR_INVALID_VERIFICATION_FIELDS",
+                    }
+                ),
+                400,
+            )
+        try:
+            result = client.verify_razorpay_payment(
+                auth_session["access_token"],
+                razorpay_payment_id=payment_id,
+                razorpay_subscription_id=subscription_id,
+                razorpay_signature=signature,
+            )
+            return jsonify(result), 200
+        except SupabaseError as exc:
+            return (
+                jsonify({"error": exc.message, "error_code": exc.error_code or "PAYMENT_VERIFICATION_FAILED"}),
+                exc.status_code,
+            )
+
+    @bp.route("/api/cloud/billing/checkout/failure", methods=["POST"])
+    @cloud_login_required(api=True)
+    def api_cloud_billing_checkout_failure():
+        if not _validate_csrf():
+            return jsonify({"error": "Invalid CSRF token."}), 400
+        auth_session = get_valid_cloud_session()
+        assert auth_session is not None
+        client = _get_client()
+        if client.config.billing_environment == "production":
+            return (
+                jsonify(
+                    {
+                        "error": "Test-mode payments are blocked in production environments.",
+                        "error_code": "TEST_PAYMENTS_BLOCKED_IN_PRODUCTION",
+                    }
+                ),
+                403,
+            )
+        if not client.config.razorpay_test_mode_enabled:
+            return (
+                jsonify(
+                    {
+                        "error": "Razorpay test-mode checkout is disabled in this environment.",
+                        "error_code": "PAYMENTS_DISABLED",
+                    }
+                ),
+                503,
+            )
+        user_id = auth_session["user"]["id"]
+        allowed, retry_after = _check_rate_limit(
+            "billing_checkout_failure", limit=20, window_seconds=60, subject=user_id
+        )
+        if not allowed:
+            return (
+                jsonify({"error": "Too many failure reports. Please retry shortly."}),
+                429,
+                {"Retry-After": str(retry_after)},
+            )
+        raw_json = request.get_json(silent=True)
+        body = raw_json if isinstance(raw_json, dict) else {}
+        subscription_id = str(body.get("razorpay_subscription_id") or "").strip()
+        if not is_valid_razorpay_subscription_id(subscription_id):
+            return jsonify({"error": "Valid razorpay_subscription_id is required."}), 400
+        try:
+            result = client.record_razorpay_payment_failure(
+                auth_session["access_token"],
+                razorpay_subscription_id=subscription_id,
+                razorpay_payment_id=str(body.get("razorpay_payment_id") or "").strip(),
+                error_code=str(body.get("error_code") or "CHECKOUT_PAYMENT_FAILED").strip()[:80],
+                error_description=str(body.get("error_description") or "").strip()[:300],
+            )
+            return jsonify(result), 200
+        except SupabaseError as exc:
+            return (
+                jsonify({"error": exc.message, "error_code": exc.error_code or "FAILURE_RECORD_ERROR"}),
+                exc.status_code,
+            )
 
     @bp.route("/api/cloud/billing/preview-change", methods=["POST"])
     @cloud_login_required(api=True)

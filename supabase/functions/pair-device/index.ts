@@ -4,7 +4,6 @@
 // Ownership is derived EXCLUSIVELY from the claimed pairing_codes row.
 // Revoked devices are strictly rejected and cannot be reactivated.
 
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
   findSensitiveField,
   generateDeviceSecret,
@@ -13,6 +12,7 @@ import {
   readBoundedJson,
   sha256Hex,
 } from "../_shared/security.ts";
+import { initAdminContext } from "../_shared/supabase.ts";
 
 const PAIRING_RATE_LIMIT_PER_MINUTE = 10;
 
@@ -29,15 +29,11 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ error: "Method not allowed." }, 405);
   }
 
-  const supabaseUrl = Deno.env.get("SUPABASE_URL");
-  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  if (!supabaseUrl || !serviceRoleKey) {
-    return jsonResponse({ error: "Server configuration incomplete." }, 500);
+  const ctx = initAdminContext();
+  if (!ctx.ok) {
+    return jsonResponse({ error: ctx.error }, 500);
   }
-
-  const admin = createClient(supabaseUrl, serviceRoleKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
+  const { supabaseUrl, admin } = ctx;
 
   // 1. Enforce per-client pairing attempt rate limit (hashed IP — never store raw IP PII)
   const clientKeyHash = await sha256Hex(`pair:${extractClientKey(req)}`);

@@ -1,9 +1,10 @@
 // Digital Black Box — Authenticated Customer Device & Retention Management Edge Function
-// Requires a valid Supabase Auth user JWT (verify_jwt = true).
-// Derives owner_id strictly from verified auth.getUser(); never trusts client-supplied owner IDs.
+// Strictly verifies incoming user JWT (ECC P-256 / ES256 or legacy HS256) via Supabase Auth
+// (`GET /auth/v1/user`) and resolves admin credentials from `SUPABASE_SECRET_KEYS` (e.g.
+// `phase6b_staging`) with backward-compatible production fallback.
+// Derives owner_id strictly from verified Auth user; never trusts client-supplied owner IDs.
 // Revoked devices are permanently revoked and cannot be reactivated via rotation or pairing.
 
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
   generateDeviceSecret,
   generatePairingCode,
@@ -11,6 +12,7 @@ import {
   readBoundedJson,
   sha256Hex,
 } from "../_shared/security.ts";
+import { initAdminContext, verifyAuthenticatedUserJwt } from "../_shared/supabase.ts";
 
 function isMissingEntitlementRpcError(err: { code?: string; message?: string } | null): boolean {
   if (!err) return false;
@@ -29,29 +31,19 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ error: "Method not allowed." }, 405);
   }
 
-  const supabaseUrl = Deno.env.get("SUPABASE_URL");
-  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  const anonKey = Deno.env.get("SUPABASE_ANON_KEY") || Deno.env.get("SUPABASE_PUBLISHABLE_KEY");
-
-  if (!supabaseUrl || !serviceRoleKey || !anonKey) {
-    return jsonResponse({ error: "Server configuration incomplete." }, 500);
+  const ctx = initAdminContext();
+  if (!ctx.ok) {
+    return jsonResponse({ error: ctx.error }, 500);
   }
+  const { supabaseUrl, admin } = ctx;
 
-  const authHeader = req.headers.get("Authorization") || "";
-  if (!authHeader.startsWith("Bearer ")) {
-    return jsonResponse({ error: "Missing bearer token." }, 401);
+  // Verify user JWT directly with Supabase Auth (supports ECC P-256 ES256 & legacy HS256;
+  // rejects revoked signing keys, expired sessions, and opaque API keys passed as Bearer)
+  const authResult = await verifyAuthenticatedUserJwt(supabaseUrl, req);
+  if (!authResult.ok) {
+    return jsonResponse({ error: authResult.error }, authResult.status);
   }
-  const jwt = authHeader.slice("Bearer ".length).trim();
-
-  // Verify user JWT with Supabase Auth
-  const authClient = createClient(supabaseUrl, anonKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-  const { data: userData, error: userErr } = await authClient.auth.getUser(jwt);
-  if (userErr || !userData?.user) {
-    return jsonResponse({ error: "Invalid or expired user session." }, 401);
-  }
-  const userId = userData.user.id;
+  const userId = authResult.userId;
 
   const parsed = await readBoundedJson(req, 16_384);
   if (!parsed.ok) {
@@ -59,10 +51,6 @@ Deno.serve(async (req: Request) => {
   }
   const body = parsed.data;
   const action = String(body.action || "").trim();
-
-  const admin = createClient(supabaseUrl, serviceRoleKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
 
   // -------------------------------------------------------------------------
   // Action 1: Generate short-lived, single-use pairing code

@@ -1,0 +1,584 @@
+// Shared Razorpay Test-Mode Verification & REST API helpers for Digital Black Box Edge Functions.
+// Pure Web-Crypto + Fetch TypeScript (Deno & Node 24 compatible; zero external URL imports).
+// Hardened Phase 6B security invariants:
+//   * Fail-closed production guard: test payments REQUIRE BOTH
+//     `RAZORPAY_TEST_MODE_ENABLED=true` AND `BILLING_ENVIRONMENT` in ("staging", "development").
+//   * Strictly enforces TEST MODE ONLY (`rzp_test_<alphanumeric>`); case-insensitively
+//     hard-rejects `rzp_live_*` keys (`403 LIVE_PAYMENTS_FORBIDDEN`).
+//   * Sanitizes accidental wrapping quotes / BOM / whitespace in Edge Function secrets
+//     without weakening format or live-key validation and without ever echoing secret material.
+//   * Verifies Razorpay official subscription signature:
+//     HMAC_SHA256(razorpay_payment_id + "|" + server_stored_subscription_id, RAZORPAY_KEY_SECRET).
+//   * Verifies CAPTURED payment + PAID invoice + ACTIVE subscription + EXACT INR plan amount +
+//     matching Razorpay plan_id + non-empty matching `notes.owner_id` directly against Razorpay API.
+
+import { normalizeEnvSecret, type EnvReader } from "./supabase_keys.ts";
+
+const RAZORPAY_API_BASE = "https://api.razorpay.com/v1";
+const ALLOWED_TEST_ENVIRONMENTS = new Set(["staging", "development"]);
+
+// Official Razorpay Test Mode Key ID format: `rzp_test_` + alphanumeric identifier (typically 14 chars, 8-48 supported)
+const RZP_TEST_KEY_ID_RE = /^rzp_test_[A-Za-z0-9]{8,48}$/;
+const RZP_PAYMENT_ID_RE = /^pay_[A-Za-z0-9]{6,64}$/;
+const RZP_SUBSCRIPTION_ID_RE = /^sub_[A-Za-z0-9]{6,64}$/;
+const RZP_INVOICE_ID_RE = /^inv_[A-Za-z0-9]{6,64}$/;
+const RZP_PLAN_ID_RE = /^plan_[A-Za-z0-9]{6,64}$/;
+const HEX_SHA256_RE = /^[0-9a-f]{64}$/i;
+
+function defaultEnv(): EnvReader {
+  return Deno.env;
+}
+
+export function isTruthyEnv(raw: string | undefined): boolean {
+  const val = normalizeEnvSecret(raw).toLowerCase();
+  return val === "1" || val === "true" || val === "yes" || val === "on";
+}
+
+export function isValidRazorpayPaymentId(v: string): boolean {
+  return RZP_PAYMENT_ID_RE.test(normalizeEnvSecret(v));
+}
+
+export function isValidRazorpaySubscriptionId(v: string): boolean {
+  return RZP_SUBSCRIPTION_ID_RE.test(normalizeEnvSecret(v));
+}
+
+export function isValidRazorpayInvoiceId(v: string): boolean {
+  return RZP_INVOICE_ID_RE.test(normalizeEnvSecret(v));
+}
+
+export function isValidRazorpayPlanId(v: string): boolean {
+  return RZP_PLAN_ID_RE.test(normalizeEnvSecret(v));
+}
+
+export function isValidHexSha256(v: string): boolean {
+  return HEX_SHA256_RE.test(normalizeEnvSecret(v));
+}
+
+/**
+ * Multi-layer fail-closed production environment guard.
+ * Test payments can NEVER run unless BOTH:
+ *   1. RAZORPAY_TEST_MODE_ENABLED=true
+ *   2. BILLING_ENVIRONMENT is explicitly "staging" or "development" (defaults to "production"!)
+ */
+export function assertNonProductionTestBillingEnv(
+  env: EnvReader = defaultEnv(),
+):
+  | { ok: true; environment: string }
+  | { ok: false; status: number; error: string; errorCode: string } {
+  const envName = (normalizeEnvSecret(env.get("BILLING_ENVIRONMENT")) || "production")
+    .toLowerCase();
+
+  if (!ALLOWED_TEST_ENVIRONMENTS.has(envName)) {
+    return {
+      ok: false,
+      status: 403,
+      error: "Test-mode payments are strictly blocked in production environments.",
+      errorCode: "TEST_PAYMENTS_BLOCKED_IN_PRODUCTION",
+    };
+  }
+
+  if (!isTruthyEnv(env.get("RAZORPAY_TEST_MODE_ENABLED"))) {
+    return {
+      ok: false,
+      status: 503,
+      error: "Razorpay test-mode billing is disabled in this environment.",
+      errorCode: "PAYMENTS_DISABLED",
+    };
+  }
+
+  return { ok: true, environment: envName };
+}
+
+/**
+ * Validates Razorpay Test Mode Key ID (`rzp_test_<alphanumeric>`).
+ * - Strips accidental whitespace, BOM/zero-width chars, or one matching pair of wrapping quotes.
+ * - Case-insensitively hard-rejects ANY live key (`rzp_live_*`) with 403 LIVE_PAYMENTS_FORBIDDEN.
+ * - Strictly validates `^rzp_test_[A-Za-z0-9]{8,48}$` (matches official Razorpay Test Mode Key IDs
+ *   such as `rzp_test_1DP5mmOlF5G5ag` while rejecting swapped Key Secrets or placeholder values).
+ * - Never echoes the key value in error messages.
+ */
+export function assertRazorpayTestModeKey(keyId: string | undefined):
+  | { ok: true; keyId: string }
+  | { ok: false; status: number; error: string; errorCode: string } {
+  const clean = normalizeEnvSecret(keyId);
+  if (!clean) {
+    return {
+      ok: false,
+      status: 503,
+      error: "Razorpay test-mode credentials are not configured.",
+      errorCode: "PAYMENTS_NOT_CONFIGURED",
+    };
+  }
+  if (clean.toLowerCase().startsWith("rzp_live_")) {
+    return {
+      ok: false,
+      status: 403,
+      error: "Live Razorpay keys are forbidden in Phase 6B. Use rzp_test_ credentials only.",
+      errorCode: "LIVE_PAYMENTS_FORBIDDEN",
+    };
+  }
+  if (!RZP_TEST_KEY_ID_RE.test(clean)) {
+    return {
+      ok: false,
+      status: 400,
+      error:
+        "Invalid Razorpay test key ID format. Configure RAZORPAY_KEY_ID using a Razorpay Test Mode Key ID matching rzp_test_<alphanumeric> (not the Key Secret or a placeholder).",
+      errorCode: "INVALID_TEST_KEY_ID",
+    };
+  }
+  return { ok: true, keyId: clean };
+}
+
+export function resolveRazorpayPlanId(
+  planCode: string,
+  dbTestPlanId: string | null | undefined,
+  env: EnvReader = defaultEnv(),
+): string {
+  const fromEnv =
+    planCode === "PRO"
+      ? env.get("RAZORPAY_PLAN_ID_PRO")
+      : planCode === "BUSINESS"
+      ? env.get("RAZORPAY_PLAN_ID_BUSINESS")
+      : "";
+  return normalizeEnvSecret(fromEnv || dbTestPlanId || "");
+}
+
+export function timingSafeEqualHex(a: string, b: string): boolean {
+  const normA = String(a || "").trim().toLowerCase();
+  const normB = String(b || "").trim().toLowerCase();
+  if (!normA || normA.length !== normB.length) {
+    return false;
+  }
+  let diff = 0;
+  for (let i = 0; i < normA.length; i++) {
+    diff |= normA.charCodeAt(i) ^ normB.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export async function hmacSha256Hex(message: string, secret: string): Promise<string> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const sigBuf = await crypto.subtle.sign("HMAC", key, enc.encode(message));
+  return Array.from(new Uint8Array(sigBuf))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/**
+ * Official Razorpay Subscription Checkout signature formula:
+ *   HMAC_SHA256(razorpay_payment_id + "|" + stored_razorpay_subscription_id, RAZORPAY_KEY_SECRET)
+ */
+export async function verifyRazorpaySubscriptionSignature(
+  paymentId: string,
+  storedSubscriptionId: string,
+  providedSignature: string,
+  keySecret: string,
+): Promise<boolean> {
+  const cleanSecret = normalizeEnvSecret(keySecret);
+  if (
+    !isValidRazorpayPaymentId(paymentId) ||
+    !isValidRazorpaySubscriptionId(storedSubscriptionId) ||
+    !isValidHexSha256(providedSignature) ||
+    !cleanSecret
+  ) {
+    return false;
+  }
+  const expected = await hmacSha256Hex(
+    `${paymentId.trim()}|${storedSubscriptionId.trim()}`,
+    cleanSecret,
+  );
+  return timingSafeEqualHex(expected, providedSignature);
+}
+
+/**
+ * Razorpay Webhook signature formula:
+ *   HMAC_SHA256(raw_request_body_utf8, RAZORPAY_WEBHOOK_SECRET)
+ */
+export async function verifyRazorpayWebhookSignature(
+  rawBody: string,
+  providedSignature: string,
+  webhookSecret: string,
+): Promise<boolean> {
+  const cleanSecret = normalizeEnvSecret(webhookSecret);
+  if (!rawBody || !isValidHexSha256(providedSignature) || !cleanSecret) {
+    return false;
+  }
+  const expected = await hmacSha256Hex(rawBody, cleanSecret);
+  return timingSafeEqualHex(expected, providedSignature);
+}
+
+export function epochSecondsToIsoOrNull(raw: unknown): string | null {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) {
+    return null;
+  }
+  return new Date(num * 1000).toISOString();
+}
+
+function buildBasicAuthHeader(keyId: string, keySecret: string): string {
+  return `Basic ${btoa(`${keyId}:${keySecret}`)}`;
+}
+
+export interface RazorpayApiResult {
+  ok: boolean;
+  status: number;
+  retryable: boolean;
+  data: Record<string, unknown>;
+}
+
+export async function razorpayApiRequest(
+  method: "GET" | "POST",
+  path: string,
+  keyId: string,
+  keySecret: string,
+  body?: Record<string, unknown>,
+): Promise<RazorpayApiResult> {
+  const keyCheck = assertRazorpayTestModeKey(keyId);
+  if (!keyCheck.ok) {
+    return {
+      ok: false,
+      status: keyCheck.status,
+      retryable: false,
+      data: { error: { description: keyCheck.error, code: keyCheck.errorCode } },
+    };
+  }
+  const cleanSecret = normalizeEnvSecret(keySecret);
+  const headers: Record<string, string> = {
+    Authorization: buildBasicAuthHeader(keyCheck.keyId, cleanSecret),
+    Accept: "application/json",
+  };
+  let bodyStr: string | undefined = undefined;
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    bodyStr = JSON.stringify(body);
+  }
+  let resp: Response;
+  try {
+    resp = await fetch(`${RAZORPAY_API_BASE}${path}`, {
+      method,
+      headers,
+      body: bodyStr,
+    });
+  } catch {
+    return {
+      ok: false,
+      status: 503,
+      retryable: true,
+      data: {
+        error: {
+          code: "RAZORPAY_NETWORK_ERROR",
+          description: "Unable to reach Razorpay API.",
+        },
+      },
+    };
+  }
+  let parsed: Record<string, unknown> = {};
+  try {
+    const raw = await resp.json();
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      parsed = raw as Record<string, unknown>;
+    }
+  } catch {
+    parsed = {};
+  }
+  const retryable = resp.status >= 500 || resp.status === 429 || resp.status === 408;
+  return { ok: resp.ok, status: resp.status, retryable, data: parsed };
+}
+
+export type VerifiedSubscriptionChargeResult =
+  | {
+      ok: true;
+      paymentId: string;
+      subscriptionId: string;
+      invoiceId: string;
+      planId: string;
+      amountMinor: number;
+      currency: "INR";
+      paymentStatus: "captured";
+      subscriptionStatus: "active";
+      invoiceStatus: "paid";
+      currentStartIso: string | null;
+      currentEndIso: string | null;
+      paymentCreatedAtIso: string | null;
+      method: string;
+    }
+  | {
+      ok: false;
+      retryable: boolean;
+      status: number;
+      errorCode: string;
+      error: string;
+      paymentStatus?: string;
+      subscriptionStatus?: string;
+      invoiceStatus?: string;
+    };
+
+/**
+ * Authoritative multi-object Razorpay API verification required BEFORE any paid activation.
+ * Verifies ALL FIVE invariants directly from Razorpay's live REST API:
+ *   1. Payment is `captured` (NEVER `authorized`!), currency === `INR`, amount === exact plan price,
+ *      and payment references a real Razorpay `inv_*` invoice.
+ *   2. Invoice is `paid`, belongs to the exact `subscription_id`, matches exact INR amount, and
+ *      (when populated) matches `payment_id`.
+ *   3. Subscription is `active` (NEVER `authenticated` or `created`!), matches exact `plan_id`,
+ *      and has non-empty `notes.owner_id === expectedOwnerId`.
+ *   4. Distinguishes transient Razorpay 5xx/429/network outages (`retryable: true` -> HTTP 503)
+ *      from definitive verification failures (`retryable: false` -> HTTP 402/403).
+ */
+export async function verifyCapturedSubscriptionChargeWithRazorpay(
+  keyId: string,
+  keySecret: string,
+  params: {
+    paymentId: string;
+    subscriptionId: string;
+    invoiceIdHint?: string | null;
+    expectedPlanId: string;
+    expectedAmountMinor: number;
+    expectedOwnerId: string;
+    expectedPlanCode?: string | null;
+  },
+): Promise<VerifiedSubscriptionChargeResult> {
+  const {
+    paymentId,
+    subscriptionId,
+    invoiceIdHint,
+    expectedPlanId,
+    expectedAmountMinor,
+    expectedOwnerId,
+    expectedPlanCode,
+  } = params;
+
+  if (
+    !isValidRazorpayPaymentId(paymentId) ||
+    !isValidRazorpaySubscriptionId(subscriptionId) ||
+    !isValidRazorpayPlanId(expectedPlanId) ||
+    !Number.isInteger(expectedAmountMinor) ||
+    expectedAmountMinor <= 0 ||
+    !expectedOwnerId
+  ) {
+    return {
+      ok: false,
+      retryable: false,
+      status: 400,
+      errorCode: "INVALID_VERIFICATION_PARAMETERS",
+      error: "Payment verification parameters are invalid.",
+    };
+  }
+
+  const [payResp, subResp] = await Promise.all([
+    razorpayApiRequest("GET", `/payments/${encodeURIComponent(paymentId)}`, keyId, keySecret),
+    razorpayApiRequest("GET", `/subscriptions/${encodeURIComponent(subscriptionId)}`, keyId, keySecret),
+  ]);
+
+  if (!payResp.ok || !subResp.ok) {
+    const retryable = payResp.retryable || subResp.retryable;
+    return {
+      ok: false,
+      retryable,
+      status: retryable ? 503 : 402,
+      errorCode: retryable ? "PROVIDER_VERIFICATION_UNAVAILABLE" : "PROVIDER_OBJECT_NOT_FOUND",
+      error: retryable
+        ? "Razorpay verification API temporarily unavailable. Activation deferred until verified."
+        : "Payment or subscription record could not be confirmed with Razorpay.",
+    };
+  }
+
+  const payData = payResp.data;
+  const subData = subResp.data;
+
+  const payStatus = String(payData.status || "").trim().toLowerCase();
+  const payCurrency = String(payData.currency || "").trim().toUpperCase();
+  const payAmount = Number(payData.amount);
+  const payInvoiceId = String(payData.invoice_id || "").trim();
+  const cleanHintInv = String(invoiceIdHint || "").trim();
+
+  const subStatus = String(subData.status || "").trim().toLowerCase();
+  const subPlanId = String(subData.plan_id || "").trim();
+  const subNotes = (subData.notes as Record<string, unknown> | undefined) || {};
+  const notesOwnerId = String(subNotes.owner_id || "").trim();
+  const notesPlanCode = String(subNotes.plan_code || "").trim().toUpperCase();
+
+  if (String(payData.id || "").trim() !== paymentId || String(subData.id || "").trim() !== subscriptionId) {
+    return {
+      ok: false,
+      retryable: false,
+      status: 403,
+      errorCode: "PROVIDER_ID_MISMATCH",
+      error: "Razorpay object identifier mismatch.",
+      paymentStatus: payStatus,
+      subscriptionStatus: subStatus,
+    };
+  }
+
+  // Strict account ownership verification — NEVER accept empty/missing notes.owner_id
+  if (!notesOwnerId || notesOwnerId !== expectedOwnerId) {
+    return {
+      ok: false,
+      retryable: false,
+      status: 403,
+      errorCode: "SUBSCRIPTION_OWNERSHIP_MISMATCH",
+      error: "Subscription ownership metadata does not match the authenticated account.",
+      paymentStatus: payStatus,
+      subscriptionStatus: subStatus,
+    };
+  }
+
+  if (expectedPlanCode && notesPlanCode && notesPlanCode !== expectedPlanCode.toUpperCase()) {
+    return {
+      ok: false,
+      retryable: false,
+      status: 403,
+      errorCode: "SUBSCRIPTION_PLAN_NOTE_MISMATCH",
+      error: "Subscription plan metadata mismatch.",
+      paymentStatus: payStatus,
+      subscriptionStatus: subStatus,
+    };
+  }
+
+  if (subPlanId !== expectedPlanId) {
+    return {
+      ok: false,
+      retryable: false,
+      status: 403,
+      errorCode: "PROVIDER_PLAN_MISMATCH",
+      error: "Razorpay subscription plan does not match the requested Digital Black Box tier.",
+      paymentStatus: payStatus,
+      subscriptionStatus: subStatus,
+    };
+  }
+
+  // NEVER activate from `authenticated` mandate auth or uncaptured `authorized` payments!
+  if (payStatus !== "captured") {
+    return {
+      ok: false,
+      retryable: false,
+      status: 402,
+      errorCode: "PAYMENT_NOT_CAPTURED",
+      error: `Payment status is '${payStatus || "unknown"}'; only verified 'captured' payments can activate paid plans.`,
+      paymentStatus: payStatus,
+      subscriptionStatus: subStatus,
+    };
+  }
+
+  if (subStatus !== "active") {
+    return {
+      ok: false,
+      retryable: false,
+      status: 402,
+      errorCode: "SUBSCRIPTION_NOT_ACTIVE",
+      error: `Subscription status is '${subStatus || "unknown"}'; mandate authentication alone does not activate paid plans.`,
+      paymentStatus: payStatus,
+      subscriptionStatus: subStatus,
+    };
+  }
+
+  // EXACT INR amount check — neither underpayment nor mismatched price accepted
+  if (payCurrency !== "INR" || !Number.isInteger(payAmount) || payAmount !== expectedAmountMinor) {
+    return {
+      ok: false,
+      retryable: false,
+      status: 402,
+      errorCode: "EXACT_AMOUNT_MISMATCH",
+      error: "Captured payment currency or amount does not match the exact INR plan price.",
+      paymentStatus: payStatus,
+      subscriptionStatus: subStatus,
+    };
+  }
+
+  // Require a valid Razorpay invoice binding payment -> subscription
+  if (payInvoiceId && cleanHintInv && payInvoiceId !== cleanHintInv) {
+    return {
+      ok: false,
+      retryable: false,
+      status: 403,
+      errorCode: "INVOICE_MISMATCH",
+      error: "Payment invoice identifier does not match webhook/checkout invoice.",
+      paymentStatus: payStatus,
+      subscriptionStatus: subStatus,
+    };
+  }
+  const invoiceId = payInvoiceId || cleanHintInv;
+  if (!isValidRazorpayInvoiceId(invoiceId)) {
+    return {
+      ok: false,
+      retryable: false,
+      status: 402,
+      errorCode: "INVOICE_REQUIRED_FOR_ACTIVATION",
+      error: "Captured payment is not bound to a valid Razorpay subscription invoice.",
+      paymentStatus: payStatus,
+      subscriptionStatus: subStatus,
+    };
+  }
+
+  const invResp = await razorpayApiRequest(
+    "GET",
+    `/invoices/${encodeURIComponent(invoiceId)}`,
+    keyId,
+    keySecret,
+  );
+  if (!invResp.ok) {
+    return {
+      ok: false,
+      retryable: invResp.retryable,
+      status: invResp.retryable ? 503 : 402,
+      errorCode: invResp.retryable ? "PROVIDER_VERIFICATION_UNAVAILABLE" : "INVOICE_VERIFICATION_FAILED",
+      error: invResp.retryable
+        ? "Razorpay invoice verification temporarily unavailable."
+        : "Unable to verify subscription invoice with Razorpay.",
+      paymentStatus: payStatus,
+      subscriptionStatus: subStatus,
+    };
+  }
+
+  const invData = invResp.data;
+  const invStatus = String(invData.status || "").trim().toLowerCase();
+  const invSubId = String(invData.subscription_id || "").trim();
+  const invPayId = String(invData.payment_id || "").trim();
+  const invCurrency = String(invData.currency || "").trim().toUpperCase();
+  const invAmountPaid = Number(invData.amount_paid ?? invData.amount);
+
+  if (
+    String(invData.id || "").trim() !== invoiceId ||
+    invStatus !== "paid" ||
+    invSubId !== subscriptionId ||
+    (invPayId && invPayId !== paymentId) ||
+    invCurrency !== "INR" ||
+    !Number.isInteger(invAmountPaid) ||
+    invAmountPaid !== expectedAmountMinor
+  ) {
+    return {
+      ok: false,
+      retryable: false,
+      status: 402,
+      errorCode: "INVOICE_NOT_PAID_OR_MISMATCHED",
+      error: "Subscription invoice is not paid or does not match the captured payment and subscription.",
+      paymentStatus: payStatus,
+      subscriptionStatus: subStatus,
+      invoiceStatus: invStatus,
+    };
+  }
+
+  return {
+    ok: true,
+    paymentId,
+    subscriptionId,
+    invoiceId,
+    planId: subPlanId,
+    amountMinor: expectedAmountMinor,
+    currency: "INR",
+    paymentStatus: "captured",
+    subscriptionStatus: "active",
+    invoiceStatus: "paid",
+    currentStartIso: epochSecondsToIsoOrNull(subData.current_start),
+    currentEndIso: epochSecondsToIsoOrNull(subData.current_end),
+    paymentCreatedAtIso: epochSecondsToIsoOrNull(payData.created_at ?? invData.paid_at),
+    method: String(payData.method || "").trim(),
+  };
+}

@@ -2,11 +2,22 @@
 {% block content %}
 <div id="billing-error" class="state-box error-state" style="display:none;"></div>
 
+{% if razorpay_test_mode_enabled %}
+<div class="legal-draft-banner" role="note" style="margin-bottom: 1.2rem;">
+    <strong>RAZORPAY TEST MODE // NO REAL CHARGES:</strong>
+    Subscription checkout is connected strictly to Razorpay Test Mode (<code>rzp_test_</code>).
+    No real money is charged. Subscriptions activate only after server-side HMAC signature and Razorpay status verification.
+    Existing <code>BETA_GRANDFATHERED</code> accounts preserve complimentary PRO access.
+</div>
+{% else %}
 <div class="legal-draft-banner" role="note" style="margin-bottom: 1.2rem;">
     <strong>MOCK BILLING PREVIEW // CLOSED BETA MODE:</strong>
     No payment provider is connected, no payment methods are stored, and no charges are collected.
     Upgrade and downgrade previews below simulate entitlement and quota impacts without modifying your account.
 </div>
+{% endif %}
+
+<div id="bill-payment-result" class="billing-result-banner" style="display:none; margin-bottom: 1.1rem;" role="status" aria-live="polite"></div>
 
 <div id="billing-over-quota-banner" class="forensic-alert error" style="display:none; margin-bottom: 1.1rem;" role="alert"></div>
 
@@ -21,7 +32,7 @@
         <div class="kpi-card shadow-box">
             <div class="kpi-lbl">SUBSCRIPTION STATUS</div>
             <div class="kpi-val" id="bill-plan-status">--</div>
-            <div class="kpi-sub" id="bill-plan-source">Mock / Beta mode</div>
+            <div class="kpi-sub" id="bill-plan-source">Checking status...</div>
         </div>
         <div class="kpi-card shadow-box">
             <div class="kpi-lbl">ACTIVE DEVICE QUOTA</div>
@@ -36,7 +47,7 @@
     </div>
 </section>
 
-<!-- Device Usage Bar & Feature Entitlements -->
+<!-- Device Usage Bar & Feature Entitlements + Upgrade/Downgrade Preview -->
 <section class="cloud-two-col">
     <div class="shadow-box">
         <div class="panel-header panel-header-flex">
@@ -90,22 +101,67 @@
     </div>
 </section>
 
-<!-- Mock Billing Summary & Audit Trail -->
+<!-- Razorpay Test-Mode Subscription Checkout -->
+<section class="shadow-box" style="margin-top: 1.25rem;" id="bill-checkout-section" data-razorpay-test-mode="{{ 'true' if razorpay_test_mode_enabled else 'false' }}">
+    <div class="panel-header panel-header-flex">
+        <span><span class="panel-icon">◈</span> RAZORPAY SUBSCRIPTION CHECKOUT</span>
+        {% if razorpay_test_mode_enabled %}
+        <span class="demo-pill">TEST MODE ONLY (rzp_test_)</span>
+        {% else %}
+        <span class="demo-pill">DISABLED DURING CLOSED BETA</span>
+        {% endif %}
+    </div>
+    <div class="cloud-panel-body">
+        <div id="bill-beta-protection-note" class="forensic-alert info" style="display:none; margin-bottom: 0.9rem;"></div>
+        {% if razorpay_test_mode_enabled %}
+        <p style="font-size: 0.86rem; color: var(--text-secondary); margin-bottom: 0.95rem;">
+            Start a Razorpay <strong>Test Mode</strong> subscription checkout below. Your plan activates strictly after
+            server-side cryptographic signature verification and Razorpay API status confirmation (or verified webhook).
+        </p>
+        <div class="billing-checkout-grid">
+            <div class="billing-checkout-card">
+                <div class="billing-checkout-head">
+                    <span class="billing-checkout-tier">PRO PLAN</span>
+                    <span class="billing-checkout-price">₹299 / month</span>
+                </div>
+                <p class="billing-checkout-desc">5 active devices · 14-day telemetry · Cloud Time Machine · PDF &amp; JSON forensic reports</p>
+                <button type="button" id="btn-checkout-pro" class="pub-btn pub-btn-primary billing-checkout-btn" data-checkout-plan="PRO">
+                    START TEST CHECKOUT — PRO (₹299/mo)
+                </button>
+            </div>
+            <div class="billing-checkout-card">
+                <div class="billing-checkout-head">
+                    <span class="billing-checkout-tier">BUSINESS PLAN</span>
+                    <span class="billing-checkout-price">₹999 / month</span>
+                </div>
+                <p class="billing-checkout-desc">20 active devices · 30-day telemetry · Full forensics &amp; fleet reliability analytics</p>
+                <button type="button" id="btn-checkout-business" class="pub-btn pub-btn-primary billing-checkout-btn" data-checkout-plan="BUSINESS">
+                    START TEST CHECKOUT — BUSINESS (₹999/mo)
+                </button>
+            </div>
+        </div>
+        {% else %}
+        <div class="kv-list" id="bill-mock-meta">
+            <div class="kv-row"><span class="kv-k">PAYMENT GATEWAY:</span><span class="kv-v">DISABLED (CLOSED BETA / TEST MODE OFF)</span></div>
+            <div class="kv-row"><span class="kv-k">CURRENT CHARGES:</span><span class="kv-v">₹0 (CLOSED BETA)</span></div>
+            <div class="kv-row"><span class="kv-k">EST. STORAGE / DEVICE:</span><span class="kv-v" id="bill-storage-est">--</span></div>
+        </div>
+        <div class="state-box empty-state" style="margin-top: 0.9rem;">
+            Real payment checkout is intentionally disabled during Closed Beta. Paid plans launch after Phase 6B staging verification.
+        </div>
+        {% endif %}
+    </div>
+</section>
+
+<!-- Payment History & Immutable Subscription Audit Trail -->
 <section class="cloud-two-col" style="margin-top: 1.25rem;">
     <div class="shadow-box">
         <div class="panel-header panel-header-flex">
-            <span><span class="panel-icon">🧾</span> MOCK BILLING &amp; INVOICES</span>
-            <span class="demo-pill">MOCK DATA ONLY</span>
+            <span><span class="panel-icon">🧾</span> PAYMENT HISTORY &amp; RECEIPTS</span>
+            <span class="panel-sub-note">Server-verified transactions</span>
         </div>
-        <div class="cloud-panel-body">
-            <div class="kv-list" id="bill-mock-meta">
-                <div class="kv-row"><span class="kv-k">PAYMENT GATEWAY:</span><span class="kv-v">DISABLED (PHASE 6A FOUNDATION)</span></div>
-                <div class="kv-row"><span class="kv-k">CURRENT CHARGES:</span><span class="kv-v">₹0 (CLOSED BETA)</span></div>
-                <div class="kv-row"><span class="kv-k">EST. STORAGE / DEVICE:</span><span class="kv-v" id="bill-storage-est">--</span></div>
-            </div>
-            <div class="state-box empty-state" style="margin-top: 0.9rem;">
-                No real invoices exist. Real billing checkout is intentionally disabled during Closed Beta.
-            </div>
+        <div class="cloud-panel-body" id="bill-transactions-body">
+            <div class="state-box loading-state">Loading payment transaction history...</div>
         </div>
     </div>
 
@@ -122,5 +178,8 @@
 {% endblock %}
 
 {% block page_scripts %}
-<script src="/static/js/cloud_billing.js?v=6.2"></script>
+{% if razorpay_test_mode_enabled %}
+<script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+{% endif %}
+<script src="/static/js/cloud_billing.js?v=6.5"></script>
 {% endblock %}

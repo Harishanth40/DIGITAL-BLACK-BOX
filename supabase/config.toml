@@ -1,10 +1,17 @@
-# Supabase CLI project configuration for Digital Black Box (Phase 2)
+# Supabase CLI project configuration for Digital Black Box (Phase 2 - Phase 6B)
 # Project Name: Digital Black Box (Region: ap-south-1 / Mumbai)
+#
+# NOTE on `verify_jwt = false` for ECC P-256 (ES256) + New Opaque API Keys (`sb_publishable_*` / `sb_secret_*`):
+# When legacy HS256 JWT signing keys are revoked and legacy API keys are disabled,
+# Supabase recommends validating user session JWTs directly inside Edge Functions via
+# Supabase Auth (`GET /auth/v1/user` in `_shared/supabase.ts`), which supports ECC P-256
+# AND legacy HS256 (production compatibility) while rejecting revoked keys & sessions.
 
 project_id = "digital-black-box"
 
 [functions.device-manage]
-verify_jwt = true
+# Authenticated customers present `apikey` + `Authorization: Bearer <user_jwt>` verified inside the function via Supabase Auth.
+verify_jwt = false
 
 [functions.pair-device]
 # Agents present a single-use pairing code rather than a user JWT.
@@ -12,4 +19,12 @@ verify_jwt = false
 
 [functions.ingest-telemetry]
 # Agents authenticate using revocable X-BlackBox-Device-Key credentials verified via SHA-256 hash.
+verify_jwt = false
+
+[functions.billing-checkout]
+# Authenticated customers present `apikey` + `Authorization: Bearer <user_jwt>` verified inside the function via Supabase Auth.
+verify_jwt = false
+
+[functions.razorpay-webhook]
+# Razorpay webhook deliveries authenticate via X-Razorpay-Signature HMAC-SHA256 over raw body bytes.
 verify_jwt = false

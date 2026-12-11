@@ -43,6 +43,29 @@ _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     "load_plan_catalog": ("cloud.subscriptions", "load_plan_catalog"),
     "ordered_plans": ("cloud.subscriptions", "ordered_plans"),
     "resolve_user_entitlements": ("cloud.subscriptions", "resolve_user_entitlements"),
+    # Phase 6B Razorpay test-mode payment helper exports
+    "compute_razorpay_subscription_signature": (
+        "cloud.payments",
+        "compute_razorpay_subscription_signature",
+    ),
+    "compute_razorpay_webhook_signature": (
+        "cloud.payments",
+        "compute_razorpay_webhook_signature",
+    ),
+    "format_payment_transaction_for_ui": (
+        "cloud.payments",
+        "format_payment_transaction_for_ui",
+    ),
+    "validate_paid_plan_code": ("cloud.payments", "validate_paid_plan_code"),
+    "validate_razorpay_test_key_id": ("cloud.payments", "validate_razorpay_test_key_id"),
+    "verify_razorpay_subscription_signature": (
+        "cloud.payments",
+        "verify_razorpay_subscription_signature",
+    ),
+    "verify_razorpay_webhook_signature": (
+        "cloud.payments",
+        "verify_razorpay_webhook_signature",
+    ),
 }
 
 __all__ = sorted(_LAZY_EXPORTS.keys())

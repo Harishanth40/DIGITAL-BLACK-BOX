@@ -104,7 +104,7 @@ body.public-site-body {
     transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
 }
 
-.pub-btn:hover {
+.pub-btn:hover:not(:disabled) {
     border-color: var(--accent-cyan);
     color: var(--accent-cyan);
 }
@@ -115,7 +115,7 @@ body.public-site-body {
     color: #090c10;
 }
 
-.pub-btn-primary:hover {
+.pub-btn-primary:hover:not(:disabled) {
     background: #fbbf24;
     border-color: #fbbf24;
     color: #090c10;
@@ -127,7 +127,7 @@ body.public-site-body {
     color: var(--accent-cyan);
 }
 
-.pub-btn-cyan:hover {
+.pub-btn-cyan:hover:not(:disabled) {
     background: rgba(0, 210, 255, 0.18);
     border-color: var(--accent-cyan);
     color: #ffffff;
@@ -880,6 +880,153 @@ body.public-site-body {
 
     .billing-feature-tags {
         justify-content: flex-start;
+    }
+}
+
+/* ---------------- Phase 6B Razorpay Test-Mode Checkout & Payment Ledger ---------------- */
+.billing-checkout-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+}
+
+.billing-checkout-card {
+    border: 1px solid var(--border-highlight);
+    background: rgba(9, 14, 21, 0.85);
+    padding: 1rem 1.15rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+}
+
+.billing-checkout-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.75rem;
+    border-bottom: 1px solid var(--border-color);
+    padding-bottom: 0.5rem;
+}
+
+.billing-checkout-tier {
+    font-family: var(--font-mono);
+    font-size: 0.88rem;
+    font-weight: 700;
+    letter-spacing: 1px;
+    color: var(--accent-cyan);
+}
+
+.billing-checkout-price {
+    font-family: var(--font-mono);
+    font-size: 0.92rem;
+    font-weight: 700;
+    color: var(--text-primary);
+}
+
+.billing-checkout-desc {
+    margin: 0;
+    font-size: 0.82rem;
+    line-height: 1.45;
+    color: var(--text-secondary);
+}
+
+.billing-checkout-btn:disabled,
+.billing-checkout-btn:disabled:hover,
+.billing-checkout-btn:disabled:focus,
+.billing-checkout-btn:disabled:active {
+    cursor: not-allowed;
+    background: #141a22;
+    border-color: var(--border-color);
+    color: var(--text-muted);
+    opacity: 0.58;
+    box-shadow: none;
+    transform: none;
+    filter: none;
+    transition: none;
+    animation: none;
+}
+
+.billing-result-banner {
+    border: 1px solid var(--border-highlight);
+    background: rgba(13, 18, 24, 0.95);
+    padding: 0.9rem 1.1rem;
+    font-family: var(--font-mono);
+}
+
+.billing-result-banner.success {
+    border-color: var(--accent-green);
+    background: rgba(16, 185, 129, 0.1);
+}
+
+.billing-result-banner.error {
+    border-color: var(--accent-red);
+    background: rgba(239, 68, 68, 0.1);
+}
+
+.billing-result-banner.pending {
+    border-color: var(--accent-cyan);
+    background: rgba(0, 210, 255, 0.08);
+}
+
+.billing-result-title {
+    font-size: 0.84rem;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+    color: var(--text-primary);
+    margin-bottom: 0.3rem;
+}
+
+.billing-result-banner.success .billing-result-title {
+    color: var(--accent-green);
+}
+
+.billing-result-banner.error .billing-result-title {
+    color: var(--accent-red);
+}
+
+.billing-result-banner.pending .billing-result-title {
+    color: var(--accent-cyan);
+}
+
+.billing-result-body {
+    font-size: 0.78rem;
+    line-height: 1.45;
+    color: var(--text-secondary);
+    word-break: normal;
+    overflow-wrap: break-word;
+}
+
+.pay-status-badge {
+    display: inline-block;
+    padding: 0.14rem 0.48rem;
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+    border: 1px solid var(--border-color);
+}
+
+.pay-badge-captured {
+    color: var(--accent-green);
+    border-color: rgba(16, 185, 129, 0.5);
+    background: rgba(16, 185, 129, 0.1);
+}
+
+.pay-badge-failed {
+    color: var(--accent-red);
+    border-color: rgba(239, 68, 68, 0.5);
+    background: rgba(239, 68, 68, 0.1);
+}
+
+.pay-badge-pending {
+    color: var(--accent-amber);
+    border-color: rgba(245, 158, 11, 0.5);
+    background: rgba(245, 158, 11, 0.1);
+}
+
+@media (max-width: 780px) {
+    .billing-checkout-grid {
+        grid-template-columns: 1fr;
     }
 }
 

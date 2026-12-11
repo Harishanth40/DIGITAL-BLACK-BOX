@@ -71,6 +71,8 @@ class CloudConfig:
     rate_limit_enabled: bool = True
     public_signup_enabled: Optional[bool] = None
     billing_enforcement_mode: str = "beta_grandfather"
+    billing_environment: str = ""
+    razorpay_test_mode_enabled: bool = False
 
     def __post_init__(self) -> None:
         self.supabase_url = (self.supabase_url or "").strip().rstrip("/")
@@ -100,6 +102,18 @@ class CloudConfig:
             self.public_signup_enabled = bool(self.public_signup_enabled)
         b_mode = (self.billing_enforcement_mode or "beta_grandfather").strip().lower()
         self.billing_enforcement_mode = "enforce" if b_mode == "enforce" else "beta_grandfather"
+        b_env = (self.billing_environment or "").strip().lower()
+        if not b_env:
+            # Fail closed: cloud_public defaults to "production" unless explicitly set to "staging"
+            b_env = "production" if self.is_public_cloud else "development"
+        if b_env not in ("production", "staging", "development"):
+            b_env = "production"
+        self.billing_environment = b_env
+        # Hard production guard: test-mode payments can NEVER activate in production!
+        if self.billing_environment == "production":
+            self.razorpay_test_mode_enabled = False
+        else:
+            self.razorpay_test_mode_enabled = bool(self.razorpay_test_mode_enabled)
 
     @property
     def is_public_cloud(self) -> bool:
@@ -135,6 +149,12 @@ class CloudConfig:
         if not self.supabase_url:
             return ""
         return f"{self.supabase_url}/functions/v1/device-manage"
+
+    @property
+    def billing_checkout_endpoint(self) -> str:
+        if not self.supabase_url:
+            return ""
+        return f"{self.supabase_url}/functions/v1/billing-checkout"
 
     @classmethod
     def from_env(
@@ -181,4 +201,6 @@ class CloudConfig:
             rate_limit_enabled=_is_truthy(rate_limit_raw),
             public_signup_enabled=public_signup_val,
             billing_enforcement_mode=env.get("BILLING_ENFORCEMENT_MODE", "beta_grandfather"),
+            billing_environment=env.get("BILLING_ENVIRONMENT", ""),
+            razorpay_test_mode_enabled=_is_truthy(env.get("RAZORPAY_TEST_MODE_ENABLED", "0")),
         )

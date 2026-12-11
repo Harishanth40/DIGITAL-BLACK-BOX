@@ -21,6 +21,10 @@ services:
         value: "false"
       - key: BILLING_ENFORCEMENT_MODE
         value: "beta_grandfather"
+      - key: BILLING_ENVIRONMENT
+        value: "production"
+      - key: RAZORPAY_TEST_MODE_ENABLED
+        value: "false"
       - key: FORCE_HTTPS
         value: "1"
       - key: TRUST_PROXY_COUNT

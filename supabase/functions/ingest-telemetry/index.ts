@@ -4,7 +4,6 @@
 // derives owner_id/device_id strictly from the credential record, and enforces atomic
 // idempotent incident + snapshot + event ingestion via Postgres RPC.
 
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
   ALLOWED_SEVERITIES,
   ALLOWED_VERIFICATION_STATUSES,
@@ -19,6 +18,7 @@ import {
   readBoundedJson,
   sha256Hex,
 } from "../_shared/security.ts";
+import { initAdminContext } from "../_shared/supabase.ts";
 
 const RATE_LIMIT_PER_MINUTE = 30;
 
@@ -37,20 +37,16 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ error: "Method not allowed." }, 405);
   }
 
-  const supabaseUrl = Deno.env.get("SUPABASE_URL");
-  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  if (!supabaseUrl || !serviceRoleKey) {
-    return jsonResponse({ error: "Server configuration incomplete." }, 500);
+  const ctx = initAdminContext();
+  if (!ctx.ok) {
+    return jsonResponse({ error: ctx.error }, 500);
   }
+  const { admin } = ctx;
 
   const rawDeviceKey = extractDeviceKey(req);
   if (!rawDeviceKey || !rawDeviceKey.startsWith("dbb_")) {
     return jsonResponse({ error: "Missing or malformed device credential." }, 401);
   }
-
-  const admin = createClient(supabaseUrl, serviceRoleKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
 
   // Verify credential hash server-side and derive authoritative owner_id + device_id
   const secretHash = await sha256Hex(rawDeviceKey);

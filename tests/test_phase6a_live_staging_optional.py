@@ -28,7 +28,9 @@ Run explicitly in Windows PowerShell:
     $env:STAGING_FREE_EMAIL = "free-staging-b@example.com"
     $env:STAGING_FREE_PASSWORD = "<strong-password>"
     # Optional (enables Test 4: non-destructive downgrade + upgrade visibility restore):
-    $env:STAGING_SUPABASE_SERVICE_ROLE_KEY = "<staging-service-role-key>"
+    # Supports new opaque `sb_secret_*` key (e.g., phase6b_staging) via STAGING_SUPABASE_SECRET_KEY
+    # or backward-compatible STAGING_SUPABASE_SERVICE_ROLE_KEY.
+    $env:STAGING_SUPABASE_SECRET_KEY = "<staging-sb_secret-key>"
     .\.venv\Scripts\python.exe -m unittest tests.test_phase6a_live_staging_optional -v
 """
 
@@ -45,7 +47,12 @@ import uuid
 import app as app_module
 from cloud.config import CloudConfig
 from cloud.security import SlidingWindowRateLimiter
-from cloud.supabase_client import SupabaseClient, SupabaseError, default_http_transport
+from cloud.supabase_client import (
+    SupabaseClient,
+    SupabaseError,
+    default_http_transport,
+    is_opaque_supabase_key,
+)
 
 EXPECTED_STAGING_URL = "https://dxmzehfxadzetlhwidoc.supabase.co"
 RUN_LIVE_STAGING = os.environ.get("RUN_LIVE_PHASE6A_STAGING_TESTS", "0").strip() == "1"
@@ -64,7 +71,10 @@ class TestPhase6ALiveStagingSecurity(unittest.TestCase):
     def setUp(self):
         self.staging_url = os.environ.get("STAGING_SUPABASE_URL", "").strip().rstrip("/")
         self.publishable_key = os.environ.get("STAGING_SUPABASE_PUBLISHABLE_KEY", "").strip()
-        self.service_role_key = os.environ.get("STAGING_SUPABASE_SERVICE_ROLE_KEY", "").strip()
+        self.secret_key = (
+            os.environ.get("STAGING_SUPABASE_SECRET_KEY", "").strip()
+            or os.environ.get("STAGING_SUPABASE_SERVICE_ROLE_KEY", "").strip()
+        )
         self.beta_email = os.environ.get("STAGING_BETA_EMAIL", "").strip()
         self.beta_password = os.environ.get("STAGING_BETA_PASSWORD", "")
         self.free_email = os.environ.get("STAGING_FREE_EMAIL", "").strip()
@@ -107,14 +117,12 @@ class TestPhase6ALiveStagingSecurity(unittest.TestCase):
     def _run_guaranteed_cleanup(self):
         # 1. Restore any modified staging subscriptions back to exact original state first
         for orig in reversed(self._cleanup_sub_restores):
-            if not self.service_role_key:
+            if not self.secret_key:
                 continue
             try:
-                self._raw_rest(
+                self._admin_rest(
                     "POST",
                     "/rest/v1/rpc/set_user_subscription_admin",
-                    bearer_token=self.service_role_key,
-                    api_key=self.service_role_key,
                     payload={
                         "p_owner_id": orig["owner_id"],
                         "p_plan_code": orig["plan_code"],
@@ -196,7 +204,7 @@ class TestPhase6ALiveStagingSecurity(unittest.TestCase):
             "apikey": api_key or self.publishable_key,
             "Accept": "application/json",
         }
-        if bearer_token:
+        if bearer_token and not is_opaque_supabase_key(bearer_token):
             headers["Authorization"] = f"Bearer {bearer_token}"
         body_bytes = None
         if payload is not None:
@@ -210,6 +218,20 @@ class TestPhase6ALiveStagingSecurity(unittest.TestCase):
         except ValueError:
             data = raw.decode("utf-8", errors="replace")
         return status, data
+
+    def _admin_rest(self, method: str, path_and_query: str, *, payload=None):
+        """
+        Calls PostgREST with the configured staging secret key.
+        Opaque `sb_secret_*` keys use ONLY the `apikey` header (never Authorization Bearer);
+        legacy JWT service_role keys include Authorization Bearer for backward compatibility.
+        """
+        return self._raw_rest(
+            method,
+            path_and_query,
+            bearer_token="" if is_opaque_supabase_key(self.secret_key) else self.secret_key,
+            api_key=self.secret_key,
+            payload=payload,
+        )
 
     def _pair_disposable_device(self, access_token: str, label: str):
         pc = self.client.create_pairing_code(access_token, label=label, ttl_minutes=5)
@@ -620,10 +642,10 @@ class TestPhase6ALiveStagingSecurity(unittest.TestCase):
         self.assertEqual(ctx.exception.error_code, "DEVICE_QUOTA_EXCEEDED")
 
     def test_04_non_destructive_downgrade_preserves_data_and_restores_on_upgrade(self):
-        if not self.service_role_key:
+        if not self.secret_key:
             self.skipTest(
-                "Set STAGING_SUPABASE_SERVICE_ROLE_KEY in your PowerShell session to verify "
-                "admin downgrade -> zero silent deletion -> upgrade visibility restoration."
+                "Set STAGING_SUPABASE_SECRET_KEY (or legacy STAGING_SUPABASE_SERVICE_ROLE_KEY) in your PowerShell session "
+                "to verify admin downgrade -> zero silent deletion -> upgrade visibility restoration."
             )
 
         # Snapshot Account A's exact original subscription state BEFORE any mutation
@@ -654,13 +676,11 @@ class TestPhase6ALiveStagingSecurity(unittest.TestCase):
         inc_uuid = inc_rows[0]["id"]
         self._cleanup_incidents.append((self.tok_beta, inc_uuid))
 
-        # 2. Downgrade Account A from PRO -> FREE via service_role RPC (register guaranteed restore first!)
+        # 2. Downgrade Account A from PRO -> FREE via secret-key RPC (register guaranteed restore first!)
         self._cleanup_sub_restores.append(orig_snapshot)
-        st_down, down_body = self._raw_rest(
+        st_down, down_body = self._admin_rest(
             "POST",
             "/rest/v1/rpc/set_user_subscription_admin",
-            bearer_token=self.service_role_key,
-            api_key=self.service_role_key,
             payload={
                 "p_owner_id": self.uid_beta,
                 "p_plan_code": "FREE",
@@ -685,22 +705,18 @@ class TestPhase6ALiveStagingSecurity(unittest.TestCase):
         ]
         self.assertEqual(len(active_devs), 2, "Downgrade MUST NOT revoke or delete existing active devices!")
 
-        st_srv_snap, srv_snaps = self._raw_rest(
+        st_srv_snap, srv_snaps = self._admin_rest(
             "GET",
             f"/rest/v1/incident_snapshots?incident_id=eq.{inc_uuid}&select=incident_id",
-            bearer_token=self.service_role_key,
-            api_key=self.service_role_key,
         )
-        self.assertEqual(st_srv_snap, 200, f"service_role snapshot check failed: {self._sanitize_diag(srv_snaps)}")
+        self.assertEqual(st_srv_snap, 200, f"admin secret snapshot check failed: {self._sanitize_diag(srv_snaps)}")
         self.assertEqual(len(srv_snaps), 1, "Downgrade MUST NOT delete incident_snapshots rows!")
 
-        st_srv_old, srv_old = self._raw_rest(
+        st_srv_old, srv_old = self._admin_rest(
             "GET",
             f"/rest/v1/telemetry_batches?device_id=eq.{dev1}&idempotency_key=eq.{urllib.parse.quote(old_key)}&select=id",
-            bearer_token=self.service_role_key,
-            api_key=self.service_role_key,
         )
-        self.assertEqual(st_srv_old, 200, f"service_role old telemetry check failed: {self._sanitize_diag(srv_old)}")
+        self.assertEqual(st_srv_old, 200, f"admin secret old telemetry check failed: {self._sanitize_diag(srv_old)}")
         self.assertEqual(len(srv_old), 1, "Downgrade MUST NOT delete older telemetry_batches rows!")
 
         # 4. While downgraded to FREE: Time Machine snapshot hidden, 6d batch hidden, new pairing blocked
@@ -726,11 +742,9 @@ class TestPhase6ALiveStagingSecurity(unittest.TestCase):
         self.assertEqual(ctx.exception.error_code, "DEVICE_QUOTA_EXCEEDED")
 
         # 5. Restore Account A back to exact original subscription state -> preserved data becomes visible again!
-        st_up, up_body = self._raw_rest(
+        st_up, up_body = self._admin_rest(
             "POST",
             "/rest/v1/rpc/set_user_subscription_admin",
-            bearer_token=self.service_role_key,
-            api_key=self.service_role_key,
             payload={
                 "p_owner_id": orig_snapshot["owner_id"],
                 "p_plan_code": orig_snapshot["plan_code"],
