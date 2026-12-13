@@ -1024,6 +1024,25 @@ body.public-site-body {
     background: rgba(245, 158, 11, 0.1);
 }
 
+.pay-badge-refunded {
+    color: var(--accent-cyan);
+    border-color: rgba(0, 210, 255, 0.5);
+    background: rgba(0, 210, 255, 0.1);
+}
+
+.pay-badge-subtag {
+    margin-left: 0.35rem;
+    font-size: 0.64rem;
+    color: var(--accent-amber);
+    border-color: rgba(245, 158, 11, 0.45);
+    background: rgba(245, 158, 11, 0.08);
+}
+
+.billing-live-banner {
+    border-color: rgba(0, 210, 255, 0.5);
+    background: rgba(0, 210, 255, 0.08);
+}
+
 @media (max-width: 780px) {
     .billing-checkout-grid {
         grid-template-columns: 1fr;

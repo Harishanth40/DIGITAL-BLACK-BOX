@@ -5,6 +5,8 @@
     let previewBox = null;
     let auditBody = null;
     let txBody = null;
+    let refundsDisputesSectionEl = null;
+    let refundsDisputesBodyEl = null;
     let paymentResultEl = null;
     let betaNoteEl = null;
     let notifSectionEl = null;
@@ -23,6 +25,8 @@
     let checkoutInFlight = false;
     let lifecycleActionInFlight = false;
     let currentEntitlement = null;
+    let currentPaymentMode = "disabled";
+    let emergencyKillSwitchActive = false;
 
     function showError(msg) {
         if (!errBox) return;
@@ -117,11 +121,13 @@
         const curStatus = currentEntitlement ? String(currentEntitlement.status || "").toUpperCase() : "";
         const subMeta = (currentEntitlement && currentEntitlement.subscription) || {};
         const retryInProgress = !!subMeta.renewal_retry_in_progress;
+        const isLiveMode = currentPaymentMode === "live";
 
         if (betaNoteEl) {
             if (isBeta) {
-                betaNoteEl.textContent =
-                    "COMPLIMENTARY CLOSED BETA PRO PROTECTION: Your account includes complimentary PRO access (₹0). You do not need to pay for PRO; if you test upgrading to BUSINESS and a test payment fails or is later canceled, your complimentary PRO access stays untouched.";
+                betaNoteEl.textContent = isLiveMode
+                    ? "COMPLIMENTARY CLOSED BETA PRO PROTECTION: Your account includes complimentary PRO access (₹0). You do not need to pay for PRO; if you upgrade to BUSINESS and a payment fails or you later cancel BUSINESS, your complimentary PRO access stays untouched."
+                    : "COMPLIMENTARY CLOSED BETA PRO PROTECTION: Your account includes complimentary PRO access (₹0). You do not need to pay for PRO; if you test upgrading to BUSINESS and a test payment fails or is later canceled, your complimentary PRO access stays untouched.";
                 betaNoteEl.style.display = "block";
             } else {
                 betaNoteEl.style.display = "none";
@@ -130,6 +136,20 @@
 
         checkoutButtons.forEach((btn) => {
             const plan = (btn.getAttribute("data-checkout-plan") || "").toUpperCase();
+            if (emergencyKillSwitchActive) {
+                btn.disabled = true;
+                btn.setAttribute("aria-disabled", "true");
+                btn.title = "New subscription checkouts are temporarily paused by the operator. Existing subscription management remains active.";
+                btn.textContent = `CHECKOUT PAUSED — ${plan}`;
+                return;
+            }
+            if (currentPaymentMode !== "test" && currentPaymentMode !== "live") {
+                btn.disabled = true;
+                btn.setAttribute("aria-disabled", "true");
+                btn.title = "Payment checkout is unavailable.";
+                btn.textContent = "PAYMENTS UNAVAILABLE";
+                return;
+            }
             if (checkoutInFlight) {
                 btn.disabled = true;
                 btn.setAttribute("aria-disabled", "true");
@@ -161,7 +181,14 @@
                 btn.removeAttribute("aria-disabled");
                 btn.removeAttribute("title");
                 if (plan === "BUSINESS" && curPlan === "PRO") {
-                    btn.textContent = "UPGRADE TO BUSINESS — ₹999/mo (TEST)";
+                    btn.textContent = isLiveMode
+                        ? "UPGRADE TO BUSINESS — ₹999/mo"
+                        : "UPGRADE TO BUSINESS — ₹999/mo (TEST)";
+                } else if (isLiveMode) {
+                    btn.textContent =
+                        plan === "PRO"
+                            ? "SUBSCRIBE TO PRO — ₹299/mo"
+                            : "SUBSCRIBE TO BUSINESS — ₹999/mo";
                 } else {
                     btn.textContent =
                         plan === "PRO"
@@ -646,16 +673,27 @@
             tdPlan.textContent = `${tx.plan_code || "--"}${kindLabel}${tx.is_test_mode ? " (TEST)" : ""}`;
 
             const tdAmt = document.createElement("td");
-            tdAmt.textContent = tx.amount_display || `₹${Math.round(Number(tx.amount_minor || 0) / 100)}`;
+            const amtMain = tx.amount_display || `₹${Math.round(Number(tx.amount_minor || 0) / 100)}`;
+            tdAmt.textContent = tx.refunded_amount_display
+                ? `${amtMain} (Refunded ${tx.refunded_amount_display})`
+                : amtMain;
 
             const tdStatus = document.createElement("td");
             const badge = document.createElement("span");
             const st = String(tx.status || "PENDING").toUpperCase();
-            badge.className =
-                "pay-status-badge " +
-                (st === "CAPTURED" ? "pay-badge-captured" : (st === "FAILED" ? "pay-badge-failed" : "pay-badge-pending"));
+            let badgeCls = "pay-badge-pending";
+            if (st === "CAPTURED") badgeCls = "pay-badge-captured";
+            else if (st === "FAILED" || st === "DISPUTED") badgeCls = "pay-badge-failed";
+            else if (st === "REFUNDED" || st === "PARTIALLY_REFUNDED") badgeCls = "pay-badge-refunded";
+            badge.className = `pay-status-badge ${badgeCls}`;
             badge.textContent = st;
             tdStatus.appendChild(badge);
+            if (tx.dispute_status && tx.dispute_status !== "NONE") {
+                const dTag = document.createElement("span");
+                dTag.className = "pay-status-badge pay-badge-subtag";
+                dTag.textContent = `DISPUTE: ${tx.dispute_status}`;
+                tdStatus.appendChild(dTag);
+            }
 
             const tdVer = document.createElement("td");
             tdVer.textContent =
@@ -734,6 +772,89 @@
         tbl.appendChild(tbody);
         wrap.appendChild(tbl);
         auditBody.appendChild(wrap);
+    }
+
+    function renderRefundsAndDisputes(refunds, disputes) {
+        if (!refundsDisputesSectionEl || !refundsDisputesBodyEl) return;
+        const rList = Array.isArray(refunds) ? refunds : [];
+        const dList = Array.isArray(disputes) ? disputes : [];
+        if (rList.length === 0 && dList.length === 0) {
+            refundsDisputesSectionEl.style.display = "none";
+            return;
+        }
+        refundsDisputesSectionEl.style.display = "block";
+        refundsDisputesBodyEl.textContent = "";
+
+        const makeLedgerTable = (heading, columns, rows) => {
+            const sub = document.createElement("div");
+            sub.style.marginBottom = "1rem";
+            const h = document.createElement("div");
+            h.className = "analysis-section-lbl";
+            h.textContent = heading;
+            sub.appendChild(h);
+            const wrap = document.createElement("div");
+            wrap.className = "table-scroll";
+            const tbl = document.createElement("table");
+            tbl.className = "proc-table cloud-data-table";
+            const thead = document.createElement("thead");
+            const hr = document.createElement("tr");
+            columns.forEach((col) => {
+                const th = document.createElement("th");
+                th.textContent = col;
+                hr.appendChild(th);
+            });
+            thead.appendChild(hr);
+            tbl.appendChild(thead);
+            const tbody = document.createElement("tbody");
+            rows.forEach((cells) => {
+                const tr = document.createElement("tr");
+                cells.forEach((val) => {
+                    const td = document.createElement("td");
+                    td.textContent = val;
+                    tr.appendChild(td);
+                });
+                tbody.appendChild(tr);
+            });
+            tbl.appendChild(tbody);
+            wrap.appendChild(tbl);
+            sub.appendChild(wrap);
+            return sub;
+        };
+
+        if (rList.length > 0) {
+            refundsDisputesBodyEl.appendChild(
+                makeLedgerTable(
+                    "REFUND RECORDS",
+                    ["TIME", "REFUND ID", "PAYMENT ID", "AMOUNT", "STATUS", "MODE / DETAILS"],
+                    rList.map((r) => [
+                        r.created_at ? CloudCore.formatLocalDateTime(r.created_at) : "--",
+                        r.provider_refund_id || "--",
+                        r.provider_payment_id || "--",
+                        r.amount_display || "--",
+                        r.status || "PENDING",
+                        [r.is_test_mode ? "TEST" : "LIVE", r.acquirer_arn ? `ARN ${r.acquirer_arn}` : "", r.failure_reason]
+                            .filter(Boolean)
+                            .join(" · ")
+                    ])
+                )
+            );
+        }
+        if (dList.length > 0) {
+            refundsDisputesBodyEl.appendChild(
+                makeLedgerTable(
+                    "DISPUTE / CHARGEBACK RECORDS",
+                    ["TIME", "DISPUTE ID", "PAYMENT ID", "AMOUNT", "STATUS", "PHASE / REASON"],
+                    dList.map((d) => [
+                        d.created_at ? CloudCore.formatLocalDateTime(d.created_at) : "--",
+                        d.provider_dispute_id || "--",
+                        d.provider_payment_id || "--",
+                        d.amount_display || "--",
+                        d.status || "OPEN",
+                        [d.phase, d.reason_code].filter(Boolean).join(" · ") || "--"
+                    ])
+                )
+            );
+        }
     }
 
     function renderPreview(preview) {
@@ -896,14 +1017,23 @@
 
     async function startRazorpayCheckout(planCode) {
         const plan = String(planCode || "").trim().toUpperCase();
-        if (!plan || checkoutInFlight) return;
+        if (!["PRO", "BUSINESS"].includes(plan) || checkoutInFlight || emergencyKillSwitchActive) return;
+        if (currentPaymentMode !== "test" && currentPaymentMode !== "live") {
+            showPaymentResult("error", "PAYMENTS UNAVAILABLE", "Checkout is currently disabled.");
+            return;
+        }
+        const isLiveMode = currentPaymentMode === "live";
+        const expectedPrefix = isLiveMode ? "rzp_live_" : "rzp_test_";
+        const modeTitle = isLiveMode ? "RAZORPAY CHECKOUT" : "RAZORPAY TEST CHECKOUT";
         checkoutInFlight = true;
         clearError();
         syncCheckoutButtonsState();
         showPaymentResult(
             "pending",
-            `INITIALIZING RAZORPAY TEST CHECKOUT (${plan})...`,
-            "Creating server-side test subscription. Do not refresh the page."
+            `INITIALIZING ${modeTitle} (${plan})...`,
+            isLiveMode
+                ? "Creating server-side subscription. Do not refresh the page."
+                : "Creating server-side test subscription. Do not refresh the page."
         );
 
         try {
@@ -912,33 +1042,52 @@
                 body: { plan_code: plan }
             });
 
-            if (!checkout || !checkout.key_id || !String(checkout.key_id).startsWith("rzp_test_")) {
-                throw new Error("Server did not return a valid Razorpay test-mode key (rzp_test_*). Checkout aborted.");
+            if (!checkout || !checkout.key_id || !String(checkout.key_id).startsWith(expectedPrefix)) {
+                throw new Error(
+                    isLiveMode
+                        ? "Server did not return a valid Razorpay live-mode key (rzp_live_*). Checkout aborted."
+                        : "Server did not return a valid Razorpay test-mode key (rzp_test_*). Checkout aborted."
+                );
+            }
+            if (
+                !/^sub_[A-Za-z0-9]{6,64}$/.test(String(checkout.subscription_id || "")) ||
+                (checkout.billing_mode != null && checkout.billing_mode !== (isLiveMode ? "live" : "test")) ||
+                (checkout.is_test_mode != null && checkout.is_test_mode !== !isLiveMode)
+            ) {
+                throw new Error("Server returned an invalid or mismatched checkout session.");
             }
             if (typeof window.Razorpay !== "function") {
                 throw new Error("Razorpay Checkout script failed to load. Check network access to checkout.razorpay.com.");
             }
 
+            let verificationStarted = false;
+            let checkoutClosed = false;
             const rzpOptions = {
                 key: checkout.key_id,
                 subscription_id: checkout.subscription_id,
-                name: "Digital Black Box (Test Mode)",
-                description: checkout.description || `${plan} Subscription (Test Mode)`,
+                name: isLiveMode ? "Digital Black Box" : "Digital Black Box (Test Mode)",
+                description:
+                    checkout.description ||
+                    (isLiveMode ? `${plan} Monthly Subscription` : `${plan} Subscription (Test Mode)`),
                 prefill: checkout.prefill || {},
-                notes: { plan_code: plan, mode: "test_mode" },
+                notes: { plan_code: plan, mode: isLiveMode ? "live" : "test_mode" },
                 theme: { color: "#00d2ff" },
                 modal: {
                     ondismiss: () => {
+                        if (checkoutClosed || verificationStarted) return;
+                        checkoutClosed = true;
                         checkoutInFlight = false;
                         syncCheckoutButtonsState();
                         showPaymentResult(
-                            "error",
-                            "TEST CHECKOUT CANCELLED",
-                            "Checkout window was closed before payment completion. Your current plan and data remain unchanged."
+                            "pending",
+                            isLiveMode ? "CHECKOUT CLOSED" : "TEST CHECKOUT CLOSED",
+                            "Payment status may still be pending. Check your billing status before retrying."
                         );
                     }
                 },
                 handler: async (rzpResponse) => {
+                    if (checkoutClosed || verificationStarted) return;
+                    verificationStarted = true;
                     showPaymentResult(
                         "pending",
                         "VERIFYING PAYMENT SIGNATURE & STATUS...",
@@ -953,23 +1102,44 @@
                                 razorpay_signature: rzpResponse.razorpay_signature
                             }
                         });
-                        const invPart = verified.provider_invoice_id
-                            ? ` · Invoice ID: ${verified.provider_invoice_id}`
-                            : "";
-                        showPaymentResult(
-                            "success",
-                            `PAYMENT VERIFIED — ${verified.plan_code} PLAN ACTIVATED (TEST MODE)`,
-                            `Payment ID: ${verified.provider_payment_id}${invPart} · Subscription ID: ${verified.provider_subscription_id} · Status: ${verified.subscription_status}.`
-                        );
+                        if (
+                            !verified || verified.verified !== true ||
+                            verified.payment_status !== "CAPTURED" ||
+                            verified.plan_code !== plan ||
+                            verified.subscription_status !== "ACTIVE" ||
+                            verified.already_processed !== false ||
+                            verified.provider_subscription_id !== checkout.subscription_id ||
+                            verified.provider_payment_id !== rzpResponse.razorpay_payment_id ||
+                            (verified.is_test_mode != null && verified.is_test_mode !== !isLiveMode) ||
+                            (verified.billing_mode != null && verified.billing_mode !== (isLiveMode ? "live" : "test"))
+                        ) {
+                            showPaymentResult(
+                                "pending",
+                                "CHECK PAYMENT STATUS",
+                                "A new plan activation is not confirmed by this response. Sync billing status before retrying."
+                            );
+                        } else {
+                            const invPart = verified.provider_invoice_id
+                                ? ` · Invoice ID: ${verified.provider_invoice_id}`
+                                : "";
+                            showPaymentResult(
+                                "success",
+                                isLiveMode
+                                    ? `PAYMENT VERIFIED — ${verified.plan_code} PLAN ACTIVATED`
+                                    : `PAYMENT VERIFIED — ${verified.plan_code} PLAN ACTIVATED (TEST MODE)`,
+                                `Payment ID: ${verified.provider_payment_id}${invPart} · Subscription ID: ${verified.provider_subscription_id} · Status: ${verified.subscription_status}.`
+                            );
+                        }
                         await loadBilling();
                     } catch (verErr) {
                         showPaymentResult(
-                            "error",
-                            "PAYMENT VERIFICATION FAILED",
-                            `${verErr.message || "Unable to verify payment."} Your previous plan entitlements were preserved.`
+                            "pending",
+                            "PAYMENT VERIFICATION NOT CONFIRMED",
+                            `${verErr.message || "Unable to verify payment."} Check billing status before retrying; a payment may still be processing.`
                         );
                         await loadBilling();
                     } finally {
+                        checkoutClosed = true;
                         checkoutInFlight = false;
                         syncCheckoutButtonsState();
                     }
@@ -979,35 +1149,44 @@
             const rzp = new window.Razorpay(rzpOptions);
             const reportedFailureKeys = new Set();
             rzp.on("payment.failed", async (failResp) => {
+                if (checkoutClosed || verificationStarted) return;
                 const errObj = (failResp && failResp.error) || {};
                 const metaObj = errObj.metadata || {};
                 const failedPayId = String(metaObj.payment_id || "").trim();
                 const code = String(errObj.code || "CHECKOUT_PAYMENT_FAILED");
-                const desc = String(errObj.description || "Payment was declined in Razorpay Test Mode.");
+                const desc = String(errObj.description || "Checkout reported a payment issue.");
                 const dedupKey = `${checkout.subscription_id || ""}|${failedPayId || code}`;
-                if (!reportedFailureKeys.has(dedupKey)) {
-                    reportedFailureKeys.add(dedupKey);
-                    try {
-                        await CloudCore.apiFetch("/api/cloud/billing/checkout/failure", {
-                            method: "POST",
-                            body: {
-                                razorpay_subscription_id: checkout.subscription_id,
-                                razorpay_payment_id: failedPayId,
-                                error_code: code,
-                                error_description: desc
-                            }
-                        });
-                    } catch (_) {
-                        // Best-effort failure logging; UI banner always displays clearly
-                    }
-                }
+                if (reportedFailureKeys.has(dedupKey)) return;
+                reportedFailureKeys.add(dedupKey);
+
                 showPaymentResult(
-                    "error",
-                    `PAYMENT FAILED (${code})`,
-                    `${desc} Subscription was NOT activated and your existing plan & customer data remain untouched.`
+                    "pending",
+                    "PAYMENT ISSUE REPORTED",
+                    `${desc} Awaiting authoritative payment status. Check billing status before retrying.`
                 );
-                checkoutInFlight = false;
-                syncCheckoutButtonsState();
+                try {
+                    const report = await CloudCore.apiFetch("/api/cloud/billing/checkout/failure", {
+                        method: "POST",
+                        body: {
+                            razorpay_subscription_id: checkout.subscription_id,
+                            razorpay_payment_id: failedPayId,
+                            error_code: code,
+                            error_description: desc
+                        }
+                    });
+                    if (checkoutClosed || verificationStarted) return;
+                    if (report?.verification_pending === true && report.recorded === false) {
+                        showPaymentResult(
+                            "pending",
+                            "PAYMENT STATUS PENDING",
+                            "Checkout failure report received. Final payment status requires provider verification."
+                        );
+                    }
+                } catch (_) {
+                    // A client callback or report failure cannot establish ledger status.
+                }
+                if (checkoutClosed || verificationStarted) return;
+                // Keep the checkout locked until the modal closes or verification completes.
                 await loadBilling();
             });
             rzp.open();
@@ -1016,7 +1195,7 @@
             syncCheckoutButtonsState();
             showPaymentResult(
                 "error",
-                "UNABLE TO START TEST CHECKOUT",
+                isLiveMode ? "UNABLE TO START CHECKOUT" : "UNABLE TO START TEST CHECKOUT",
                 err.message || "Checkout initialization failed. Your current subscription was not modified."
             );
         }
@@ -1026,12 +1205,18 @@
         clearError();
         try {
             const data = await CloudCore.apiFetch("/api/cloud/billing");
+            const reportedMode = String(data.payment_mode || "").toLowerCase();
+            currentPaymentMode = ["test", "live"].includes(reportedMode) ? reportedMode : "disabled";
+            emergencyKillSwitchActive = !!data.emergency_checkout_kill_switch;
             renderEntitlement(data.entitlement, data.capacity_estimate);
             renderUpgradeQuote(data.upgrade_quote || null);
             renderNotifications(data.notifications || [], data.unread_notification_count || 0);
             renderPaymentTransactions(data.payment_transactions || []);
             renderAuditLogs(data.audit_logs || []);
+            renderRefundsAndDisputes(data.payment_refunds || [], data.payment_disputes || []);
         } catch (err) {
+            currentPaymentMode = "disabled";
+            syncCheckoutButtonsState();
             showError(err.message || "Unable to load billing summary.");
         }
     }
@@ -1043,6 +1228,8 @@
         previewBox = document.getElementById("bill-preview-result");
         auditBody = document.getElementById("bill-audit-body");
         txBody = document.getElementById("bill-transactions-body");
+        refundsDisputesSectionEl = document.getElementById("bill-refunds-disputes-section");
+        refundsDisputesBodyEl = document.getElementById("bill-refunds-disputes-body");
         paymentResultEl = document.getElementById("bill-payment-result");
         betaNoteEl = document.getElementById("bill-beta-protection-note");
         notifSectionEl = document.getElementById("bill-notifications-section");
@@ -1054,6 +1241,12 @@
         cancelModalEl = document.getElementById("bill-cancel-modal");
         confirmCancelChk = document.getElementById("chk-confirm-cancel");
         confirmCancelBtn = document.getElementById("btn-confirm-cancel-sub");
+
+        const chkSec = document.getElementById("bill-checkout-section");
+        if (chkSec) {
+            currentPaymentMode = (chkSec.getAttribute("data-payment-mode") || "disabled").toLowerCase();
+            emergencyKillSwitchActive = chkSec.getAttribute("data-emergency-kill-switch") === "true";
+        }
 
         const closeCancelBtn = document.getElementById("btn-close-cancel-modal");
         const keepSubBtn = document.getElementById("btn-keep-subscription");

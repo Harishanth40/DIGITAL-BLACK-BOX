@@ -2,7 +2,14 @@
 {% block content %}
 <div id="billing-error" class="state-box error-state" style="display:none;"></div>
 
-{% if razorpay_test_mode_enabled %}
+{% if payment_mode == 'live' %}
+<div class="legal-draft-banner billing-live-banner" role="note" style="margin-bottom: 1.2rem;">
+    <strong>RAZORPAY LIVE BILLING // INR SUBSCRIPTIONS:</strong>
+    Subscription payments are processed securely by Razorpay in Indian Rupees (INR). Plans activate strictly after
+    server-side HMAC signature verification and captured payment confirmation. Card details are never collected or
+    stored by Digital Black Box. Existing <code>BETA_GRANDFATHERED</code> accounts preserve complimentary PRO access.
+</div>
+{% elif payment_mode == 'test' %}
 <div class="legal-draft-banner" role="note" style="margin-bottom: 1.2rem;">
     <strong>RAZORPAY TEST MODE // NO REAL CHARGES:</strong>
     Subscription checkout is connected strictly to Razorpay Test Mode (<code>rzp_test_</code>).
@@ -14,6 +21,14 @@
     <strong>MOCK BILLING PREVIEW // CLOSED BETA MODE:</strong>
     No payment provider is connected, no payment methods are stored, and no charges are collected.
     Upgrade and downgrade previews below simulate entitlement and quota impacts without modifying your account.
+</div>
+{% endif %}
+
+{% if payments_active and billing_emergency_kill_switch %}
+<div id="billing-kill-switch-banner" class="forensic-alert error" role="alert" style="margin-bottom: 1.1rem;">
+    <strong>NEW SUBSCRIPTION CHECKOUTS PAUSED (OPERATOR KILL SWITCH ACTIVE):</strong>
+    New plan purchases are temporarily paused for maintenance or billing review. Existing active subscriptions,
+    cancellations, automatic renewals, refunds, and status synchronization remain fully operational.
 </div>
 {% endif %}
 
@@ -153,7 +168,7 @@
             </div>
         </div>
         <div class="billing-lifecycle-actions">
-            {% if razorpay_test_mode_enabled %}
+            {% if payments_active %}
             <button type="button" id="btn-open-cancel-modal" class="pub-btn billing-danger-btn" disabled>
                 CANCEL SUBSCRIPTION
             </button>
@@ -167,11 +182,21 @@
     </div>
 </section>
 
-<!-- Razorpay Test-Mode Subscription Checkout -->
-<section class="shadow-box" style="margin-top: 1.25rem;" id="bill-checkout-section" data-razorpay-test-mode="{{ 'true' if razorpay_test_mode_enabled else 'false' }}">
+<!-- Razorpay Subscription Checkout (Dual-Mode: Live Production or Staging Test Mode) -->
+<section class="shadow-box" style="margin-top: 1.25rem;" id="bill-checkout-section"
+    data-payment-mode="{{ payment_mode }}"
+    data-razorpay-test-mode="{{ 'true' if razorpay_test_mode_enabled else 'false' }}"
+    data-new-checkouts-allowed="{{ 'true' if new_checkouts_allowed else 'false' }}"
+    data-emergency-kill-switch="{{ 'true' if billing_emergency_kill_switch else 'false' }}">
     <div class="panel-header panel-header-flex">
         <span><span class="panel-icon">◈</span> RAZORPAY SUBSCRIPTION CHECKOUT</span>
-        {% if razorpay_test_mode_enabled %}
+        {% if payment_mode == 'live' and billing_emergency_kill_switch %}
+        <span class="demo-pill">NEW PURCHASES PAUSED</span>
+        {% elif payment_mode == 'live' %}
+        <span class="demo-pill">LIVE BILLING (INR)</span>
+        {% elif payment_mode == 'test' and billing_emergency_kill_switch %}
+        <span class="demo-pill">TEST MODE // CHECKOUT PAUSED</span>
+        {% elif payment_mode == 'test' %}
         <span class="demo-pill">TEST MODE ONLY (rzp_test_)</span>
         {% else %}
         <span class="demo-pill">DISABLED DURING CLOSED BETA</span>
@@ -179,11 +204,18 @@
     </div>
     <div class="cloud-panel-body">
         <div id="bill-beta-protection-note" class="forensic-alert info" style="display:none; margin-bottom: 0.9rem;"></div>
-        {% if razorpay_test_mode_enabled %}
+        {% if payments_active %}
+        {% if payment_mode == 'live' %}
+        <p style="font-size: 0.86rem; color: var(--text-secondary); margin-bottom: 0.95rem;">
+            Subscribe or upgrade via Razorpay Standard Checkout (INR). Your plan activates strictly after server-side
+            cryptographic HMAC signature verification and captured payment confirmation.
+        </p>
+        {% else %}
         <p style="font-size: 0.86rem; color: var(--text-secondary); margin-bottom: 0.95rem;">
             Start a Razorpay <strong>Test Mode</strong> subscription checkout below. Your plan activates strictly after
             server-side cryptographic signature verification and Razorpay API status confirmation (or verified webhook).
         </p>
+        {% endif %}
         <div class="billing-checkout-grid">
             <div class="billing-checkout-card">
                 <div class="billing-checkout-head">
@@ -191,8 +223,14 @@
                     <span class="billing-checkout-price">₹299 / month</span>
                 </div>
                 <p class="billing-checkout-desc">5 active devices · 14-day telemetry · Cloud Time Machine · PDF &amp; JSON forensic reports</p>
-                <button type="button" id="btn-checkout-pro" class="pub-btn pub-btn-primary billing-checkout-btn" data-checkout-plan="PRO">
+                <button type="button" id="btn-checkout-pro" class="pub-btn pub-btn-primary billing-checkout-btn" data-checkout-plan="PRO" {% if billing_emergency_kill_switch %}disabled aria-disabled="true" title="New subscription checkouts are temporarily paused."{% endif %}>
+                    {% if billing_emergency_kill_switch %}
+                    CHECKOUT PAUSED — PRO (₹299/mo)
+                    {% elif payment_mode == 'live' %}
+                    SUBSCRIBE TO PRO — ₹299/mo
+                    {% else %}
                     START TEST CHECKOUT — PRO (₹299/mo)
+                    {% endif %}
                 </button>
             </div>
             <div class="billing-checkout-card">
@@ -202,19 +240,25 @@
                 </div>
                 <p class="billing-checkout-desc">20 active devices · 30-day telemetry · Full forensics &amp; fleet reliability analytics</p>
                 <div id="bill-upgrade-disclosure" class="billing-upgrade-disclosure" style="display:none;"></div>
-                <button type="button" id="btn-checkout-business" class="pub-btn pub-btn-primary billing-checkout-btn" data-checkout-plan="BUSINESS">
+                <button type="button" id="btn-checkout-business" class="pub-btn pub-btn-primary billing-checkout-btn" data-checkout-plan="BUSINESS" {% if billing_emergency_kill_switch %}disabled aria-disabled="true" title="New subscription checkouts are temporarily paused."{% endif %}>
+                    {% if billing_emergency_kill_switch %}
+                    CHECKOUT PAUSED — BUSINESS (₹999/mo)
+                    {% elif payment_mode == 'live' %}
+                    SUBSCRIBE TO BUSINESS — ₹999/mo
+                    {% else %}
                     START TEST CHECKOUT — BUSINESS (₹999/mo)
+                    {% endif %}
                 </button>
             </div>
         </div>
         {% else %}
         <div class="kv-list" id="bill-mock-meta">
-            <div class="kv-row"><span class="kv-k">PAYMENT GATEWAY:</span><span class="kv-v">DISABLED (CLOSED BETA / TEST MODE OFF)</span></div>
+            <div class="kv-row"><span class="kv-k">PAYMENT GATEWAY:</span><span class="kv-v">DISABLED (CLOSED BETA / PAYMENTS OFF)</span></div>
             <div class="kv-row"><span class="kv-k">CURRENT CHARGES:</span><span class="kv-v">₹0 (CLOSED BETA)</span></div>
             <div class="kv-row"><span class="kv-k">EST. STORAGE / DEVICE:</span><span class="kv-v" id="bill-storage-est">--</span></div>
         </div>
         <div class="state-box empty-state" style="margin-top: 0.9rem;">
-            Real payment checkout is intentionally disabled during Closed Beta. Paid plans launch after Phase 6C staging verification.
+            Real payment checkout is intentionally disabled during Closed Beta. Paid plans open only when explicitly enabled by the operator.
         </div>
         {% endif %}
     </div>
@@ -272,11 +316,20 @@
         </div>
     </div>
 </section>
+
+<!-- Refunds & Chargeback Disputes Ledger (shown automatically when records exist) -->
+<section class="shadow-box" id="bill-refunds-disputes-section" style="display:none; margin-top: 1.25rem;">
+    <div class="panel-header panel-header-flex">
+        <span><span class="panel-icon">↩</span> REFUNDS &amp; PAYMENT DISPUTES</span>
+        <span class="panel-sub-note">Authoritative Razorpay-verified ledger</span>
+    </div>
+    <div class="cloud-panel-body" id="bill-refunds-disputes-body"></div>
+</section>
 {% endblock %}
 
 {% block page_scripts %}
-{% if razorpay_test_mode_enabled %}
+{% if new_checkouts_allowed %}
 <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
 {% endif %}
-<script src="/static/js/cloud_billing.js?v=6.6"></script>
+<script src="/static/js/cloud_billing.js?v=6.7"></script>
 {% endblock %}

@@ -1,10 +1,12 @@
 """
-Phase 6B — Razorpay Test-Mode Payment Validation, Cryptographic Verification,
-and Safe Payment History Formatting Helpers.
+Phase 6B–6D — Razorpay Dual-Mode (Test & Production Live) Payment Validation,
+Cryptographic Verification, Refund/Dispute Normalization, and Safe Ledger Formatting.
 
 Security guarantees:
 - Pure Python stdlib (`hmac`, `hashlib`, `re`) — zero third-party billing SDK bloat.
-- Strictly enforces Razorpay TEST MODE (`rzp_test_*`); hard-rejects `rzp_live_*`.
+- Strictly enforces environment-scoped Razorpay keys:
+    * `test` mode (staging/dev only): accepts `rzp_test_*`, hard-rejects `rzp_live_*`.
+    * `live` mode (production only): accepts `rzp_live_*`, hard-rejects `rzp_test_*`.
 - Strict identifier & 64-hex SHA-256 signature validation matching Edge Functions.
 - Never loads, stores, or logs Razorpay secret keys or Supabase service-role keys
   (all privileged secret operations reside exclusively inside Supabase Edge Functions).
@@ -19,7 +21,22 @@ from typing import Any, Dict, Optional
 PAID_PLAN_CODES = frozenset({"PRO", "BUSINESS"})
 
 SAFE_TRANSACTION_STATUSES = frozenset(
-    {"CREATED", "PENDING", "AUTHENTICATED", "CAPTURED", "FAILED", "REFUNDED", "CANCELED"}
+    {
+        "CREATED",
+        "PENDING",
+        "AUTHENTICATED",
+        "CAPTURED",
+        "FAILED",
+        "PARTIALLY_REFUNDED",
+        "REFUNDED",
+        "DISPUTED",
+        "CANCELED",
+    }
+)
+
+SAFE_REFUND_STATUSES = frozenset({"PENDING", "PROCESSED", "FAILED"})
+SAFE_DISPUTE_STATUSES = frozenset(
+    {"OPEN", "UNDER_REVIEW", "ACTION_REQUIRED", "WON", "LOST", "CLOSED"}
 )
 
 SAFE_TRANSACTION_KINDS = frozenset({"INITIAL", "RENEWAL", "UPGRADE", "RETRY_RECOVERY"})
@@ -35,16 +52,30 @@ SAFE_NOTIFICATION_CATEGORIES = frozenset(
         "DOWNGRADED_TO_FREE",
         "UPGRADED",
         "RECOVERED",
+        "REFUND_PENDING",
+        "REFUND_FAILED",
+        "REFUND_PARTIAL",
+        "REFUND_FULL",
+        "PARTIAL_REFUND",
+        "FULL_REFUND",
+        "DISPUTE_OPENED",
+        "DISPUTE_ACTION_REQUIRED",
+        "DISPUTE_WON",
+        "DISPUTE_LOST",
+        "DISPUTE_CLOSED",
     }
 )
 
 SAFE_NOTIFICATION_SEVERITIES = frozenset({"INFO", "WARNING", "ERROR"})
 
 _RZP_TEST_KEY_ID_RE = re.compile(r"^rzp_test_[A-Za-z0-9]{8,48}$")
+_RZP_LIVE_KEY_ID_RE = re.compile(r"^rzp_live_[A-Za-z0-9]{8,48}$")
 _RZP_PAYMENT_ID_RE = re.compile(r"^pay_[A-Za-z0-9]{6,64}$")
 _RZP_SUBSCRIPTION_ID_RE = re.compile(r"^sub_[A-Za-z0-9]{6,64}$")
 _RZP_INVOICE_ID_RE = re.compile(r"^inv_[A-Za-z0-9]{6,64}$")
 _RZP_PLAN_ID_RE = re.compile(r"^plan_[A-Za-z0-9]{6,64}$")
+_RZP_REFUND_ID_RE = re.compile(r"^rfnd_[A-Za-z0-9]{6,64}$")
+_RZP_DISPUTE_ID_RE = re.compile(r"^disp_[A-Za-z0-9]{6,64}$")
 _HEX_SHA256_RE = re.compile(r"^[0-9a-f]{64}$", re.IGNORECASE)
 _RZP_HOSTED_URL_RE = re.compile(
     r"^https://(rzp\.io|api\.razorpay\.com|pages\.razorpay\.com)/[^\s\"'<>]{1,460}$"
@@ -79,6 +110,14 @@ def is_valid_razorpay_plan_id(value: str) -> bool:
     return bool(_RZP_PLAN_ID_RE.match(str(value or "").strip()))
 
 
+def is_valid_razorpay_refund_id(value: str) -> bool:
+    return bool(_RZP_REFUND_ID_RE.match(str(value or "").strip()))
+
+
+def is_valid_razorpay_dispute_id(value: str) -> bool:
+    return bool(_RZP_DISPUTE_ID_RE.match(str(value or "").strip()))
+
+
 def is_valid_hex_sha256(value: str) -> bool:
     return bool(_HEX_SHA256_RE.match(str(value or "").strip()))
 
@@ -93,10 +132,33 @@ def validate_razorpay_test_key_id(key_id: str) -> str:
     if not clean:
         raise ValueError("Razorpay test-mode key_id is missing.")
     if clean.lower().startswith("rzp_live_"):
-        raise ValueError("Live Razorpay keys (rzp_live_*) are forbidden in Phase 6B test mode.")
+        raise ValueError("Live Razorpay keys (rzp_live_*) are forbidden in non-production test mode.")
     if not _RZP_TEST_KEY_ID_RE.match(clean):
         raise ValueError(
             "Invalid Razorpay test-mode key_id (must match rzp_test_<alphanumeric>)."
+        )
+    return clean
+
+
+def validate_razorpay_key_id(key_id: str, expected_mode: str = "test") -> str:
+    """
+    Phase 6D mode-aware Razorpay Key ID validator:
+    - expected_mode='test': accepts ONLY `rzp_test_*` and hard-rejects `rzp_live_*`.
+    - expected_mode='live': accepts ONLY `rzp_live_*` and hard-rejects `rzp_test_*`.
+    """
+    mode = str(expected_mode or "").strip().lower()
+    if mode == "test":
+        return validate_razorpay_test_key_id(key_id)
+    if mode != "live":
+        raise ValueError(f"Payments are disabled or invalid billing mode ({mode!r}).")
+    clean = _normalize_secret_value(key_id)
+    if not clean:
+        raise ValueError("Razorpay live-mode key_id is missing.")
+    if clean.lower().startswith("rzp_test_"):
+        raise ValueError("Test Razorpay keys (rzp_test_*) are permanently forbidden in production live mode.")
+    if not _RZP_LIVE_KEY_ID_RE.match(clean):
+        raise ValueError(
+            "Invalid Razorpay live-mode key_id (must match rzp_live_<alphanumeric>)."
         )
     return clean
 
@@ -199,6 +261,13 @@ def format_payment_transaction_for_ui(row: Dict[str, Any]) -> Dict[str, Any]:
     if tx_kind not in SAFE_TRANSACTION_KINDS:
         tx_kind = "INITIAL"
     amount_minor = max(0, int(row.get("amount_minor") or 0))
+    refunded_minor = max(0, int(row.get("refunded_amount_minor") or 0))
+    refund_status = str(row.get("refund_status") or "NONE").strip().upper()
+    if refund_status not in ("NONE", "PENDING", "PARTIAL", "FULL", "FAILED"):
+        refund_status = "NONE"
+    dispute_status = str(row.get("dispute_status") or "NONE").strip().upper()
+    if dispute_status not in ("NONE", "OPEN", "UNDER_REVIEW", "ACTION_REQUIRED", "WON", "LOST", "CLOSED"):
+        dispute_status = "NONE"
     return {
         "id": str(row.get("id") or ""),
         "plan_code": str(row.get("plan_code") or "FREE").strip().upper(),
@@ -214,6 +283,12 @@ def format_payment_transaction_for_ui(row: Dict[str, Any]) -> Dict[str, Any]:
         "invoice_short_url": sanitize_razorpay_hosted_url(row.get("invoice_short_url")),
         "amount_minor": amount_minor,
         "amount_display": format_inr_minor(amount_minor),
+        "refunded_amount_minor": refunded_minor,
+        "refunded_amount_display": format_inr_minor(refunded_minor) if refunded_minor > 0 else "",
+        "refund_status": refund_status,
+        "dispute_status": dispute_status,
+        "last_refund_at": row.get("last_refund_at"),
+        "last_dispute_at": row.get("last_dispute_at"),
         "currency_code": str(row.get("currency_code") or "INR").strip().upper(),
         "status": status,
         "signature_verified": bool(row.get("signature_verified", False)),
@@ -222,6 +297,56 @@ def format_payment_transaction_for_ui(row: Dict[str, Any]) -> Dict[str, Any]:
         "failure_reason": str(row.get("failure_reason") or "")[:300],
         "created_at": row.get("created_at"),
         "updated_at": row.get("updated_at"),
+    }
+
+
+def format_payment_refund_for_ui(row: Dict[str, Any]) -> Dict[str, Any]:
+    """Sanitizes a `payment_refunds` row for safe browser display."""
+    status = str(row.get("status") or "PENDING").strip().upper()
+    if status not in SAFE_REFUND_STATUSES:
+        status = "PENDING"
+    amount_minor = max(0, int(row.get("amount_minor") or 0))
+    return {
+        "id": str(row.get("id") or ""),
+        "provider_refund_id": str(row.get("provider_refund_id") or ""),
+        "provider_payment_id": str(row.get("provider_payment_id") or ""),
+        "is_test_mode": bool(row.get("is_test_mode", False)),
+        "amount_minor": amount_minor,
+        "amount_display": format_inr_minor(amount_minor),
+        "currency_code": str(row.get("currency_code") or "INR").strip().upper(),
+        "status": status,
+        "speed_processed": str(row.get("speed_processed") or row.get("speed_requested") or "")[:40],
+        "acquirer_arn": str(row.get("acquirer_arn") or "")[:128],
+        "failure_reason": str(row.get("failure_reason") or "")[:300],
+        "provider_created_at": row.get("provider_created_at"),
+        "created_at": row.get("created_at"),
+    }
+
+
+def format_payment_dispute_for_ui(row: Dict[str, Any]) -> Dict[str, Any]:
+    """Sanitizes a `payment_disputes` row for safe browser display."""
+    status = str(row.get("status") or "OPEN").strip().upper()
+    if status not in SAFE_DISPUTE_STATUSES:
+        status = "OPEN"
+    amount_minor = max(0, int(row.get("amount_minor") or 0))
+    deducted_minor = max(0, int(row.get("amount_deducted_minor") or 0))
+    return {
+        "id": str(row.get("id") or ""),
+        "provider_dispute_id": str(row.get("provider_dispute_id") or ""),
+        "provider_payment_id": str(row.get("provider_payment_id") or ""),
+        "is_test_mode": bool(row.get("is_test_mode", False)),
+        "amount_minor": amount_minor,
+        "amount_display": format_inr_minor(amount_minor),
+        "amount_deducted_minor": deducted_minor,
+        "amount_deducted_display": format_inr_minor(deducted_minor) if deducted_minor > 0 else "",
+        "currency_code": str(row.get("currency_code") or "INR").strip().upper(),
+        "status": status,
+        "phase": str(row.get("phase") or "")[:40],
+        "reason_code": str(row.get("reason_code") or "")[:80],
+        "respond_by": row.get("respond_by"),
+        "provider_created_at": row.get("provider_created_at"),
+        "resolved_at": row.get("resolved_at"),
+        "created_at": row.get("created_at"),
     }
 
 
@@ -246,7 +371,11 @@ def format_billing_notification_for_ui(row: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def build_upgrade_quote(entitlement: Dict[str, Any], catalog: Dict[str, Any]) -> Dict[str, Any]:
+def build_upgrade_quote(
+    entitlement: Dict[str, Any],
+    catalog: Dict[str, Any],
+    payment_mode: str = "test",
+) -> Dict[str, Any]:
     """
     Produces transparent PRO -> BUSINESS pricing and timing disclosure compatible
     with both Razorpay Card and UPI AutoPay recurring mandates.
@@ -258,6 +387,7 @@ def build_upgrade_quote(entitlement: Dict[str, Any], catalog: Dict[str, Any]) ->
     sub_meta = entitlement.get("subscription") or {}
     has_paid_pro = cur_plan == "PRO" and str(sub_meta.get("billing_provider") or "").upper() == "RAZORPAY"
     is_beta = bool(entitlement.get("beta_grandfathered"))
+    mode_tag = " (Test Mode)" if str(payment_mode or "").strip().lower() == "test" else ""
 
     if has_paid_pro:
         disclosure = (
@@ -268,7 +398,7 @@ def build_upgrade_quote(entitlement: Dict[str, Any], catalog: Dict[str, Any]) ->
         )
     elif is_beta:
         disclosure = (
-            f"Upgrading to BUSINESS charges {format_inr_minor(biz_minor)}/month (Test Mode) and unlocks 20 devices, "
+            f"Upgrading to BUSINESS charges {format_inr_minor(biz_minor)}/month{mode_tag} and unlocks 20 devices, "
             "30-day telemetry history, and fleet analytics immediately upon verified capture. Your complimentary "
             "Closed Beta PRO protection is preserved if payment fails or if you later cancel BUSINESS."
         )

@@ -17,12 +17,18 @@ import { normalizeEnvSecret, type EnvReader } from "./supabase_keys.ts";
 const RAZORPAY_API_BASE = "https://api.razorpay.com/v1";
 const ALLOWED_TEST_ENVIRONMENTS = new Set(["staging", "development"]);
 
-// Official Razorpay Test Mode Key ID format: `rzp_test_` + alphanumeric identifier (typically 14 chars, 8-48 supported)
+export type BillingMode = "live" | "test";
+export type BillingOperation = "new_checkout" | "lifecycle" | "webhook";
+
+// Official Razorpay Key ID formats (test vs live strictly segregated!)
 const RZP_TEST_KEY_ID_RE = /^rzp_test_[A-Za-z0-9]{8,48}$/;
+const RZP_LIVE_KEY_ID_RE = /^rzp_live_[A-Za-z0-9]{8,48}$/;
 const RZP_PAYMENT_ID_RE = /^pay_[A-Za-z0-9]{6,64}$/;
 const RZP_SUBSCRIPTION_ID_RE = /^sub_[A-Za-z0-9]{6,64}$/;
 const RZP_INVOICE_ID_RE = /^inv_[A-Za-z0-9]{6,64}$/;
 const RZP_PLAN_ID_RE = /^plan_[A-Za-z0-9]{6,64}$/;
+const RZP_REFUND_ID_RE = /^rfnd_[A-Za-z0-9]{6,64}$/;
+const RZP_DISPUTE_ID_RE = /^disp_[A-Za-z0-9]{6,64}$/;
 const HEX_SHA256_RE = /^[0-9a-f]{64}$/i;
 const RZP_HOSTED_URL_RE = /^https:\/\/(rzp\.io|api\.razorpay\.com|pages\.razorpay\.com)\/[^\s"'<>]{1,460}$/;
 
@@ -59,8 +65,104 @@ export function isValidRazorpayPlanId(v: string): boolean {
   return RZP_PLAN_ID_RE.test(normalizeEnvSecret(v));
 }
 
+export function isValidRazorpayRefundId(v: string): boolean {
+  return RZP_REFUND_ID_RE.test(normalizeEnvSecret(v));
+}
+
+export function isValidRazorpayDisputeId(v: string): boolean {
+  return RZP_DISPUTE_ID_RE.test(normalizeEnvSecret(v));
+}
+
 export function isValidHexSha256(v: string): boolean {
   return HEX_SHA256_RE.test(normalizeEnvSecret(v));
+}
+
+/**
+ * Dual-mode fail-closed billing environment & emergency kill-switch guard (Phase 6D).
+ * - Production (`BILLING_ENVIRONMENT=production` or unset):
+ *     * Permanently rejects test-mode payments (`403 TEST_PAYMENTS_BLOCKED_IN_PRODUCTION`).
+ *     * Live payments stay DISABLED (`503 LIVE_PAYMENTS_DISABLED`) unless `RAZORPAY_LIVE_MODE_ENABLED=true`.
+ * - Staging / Development (`BILLING_ENVIRONMENT` in "staging", "development"):
+ *     * Permanently rejects live payments (`403 LIVE_PAYMENTS_FORBIDDEN`).
+ *     * Requires `RAZORPAY_TEST_MODE_ENABLED=true`.
+ * - Emergency Kill Switch (`BILLING_EMERGENCY_KILL_SWITCH=true`):
+ *     * Blocks ONLY `operation === "new_checkout"` (`503 BILLING_CHECKOUT_PAUSED`).
+ *     * NEVER blocks existing subscription cancellation, reconciliation, renewals, refunds, or disputes!
+ */
+export function assertBillingRuntimeEnv(
+  operation: BillingOperation = "lifecycle",
+  env: EnvReader = defaultEnv(),
+):
+  | { ok: true; environment: string; mode: BillingMode; isTestMode: boolean }
+  | { ok: false; status: number; error: string; errorCode: string } {
+  const envName = (normalizeEnvSecret(env.get("BILLING_ENVIRONMENT")) || "production")
+    .toLowerCase();
+  const liveEnabled = isTruthyEnv(env.get("RAZORPAY_LIVE_MODE_ENABLED"));
+  const testEnabled = isTruthyEnv(env.get("RAZORPAY_TEST_MODE_ENABLED"));
+  const killSwitch = isTruthyEnv(env.get("BILLING_EMERGENCY_KILL_SWITCH"));
+
+  if (envName === "production") {
+    if (testEnabled) {
+      return {
+        ok: false,
+        status: 403,
+        error: "Test-mode payments are strictly blocked in production environments.",
+        errorCode: "TEST_PAYMENTS_BLOCKED_IN_PRODUCTION",
+      };
+    }
+    if (!liveEnabled) {
+      return {
+        ok: false,
+        status: 503,
+        error: "Live Razorpay payments are currently disabled in production.",
+        errorCode: "LIVE_PAYMENTS_DISABLED",
+      };
+    }
+    if (operation === "new_checkout" && killSwitch) {
+      return {
+        ok: false,
+        status: 503,
+        error: "New subscription purchases are temporarily paused for maintenance. Existing subscriptions, cancellations, and refunds remain unaffected.",
+        errorCode: "BILLING_CHECKOUT_PAUSED",
+      };
+    }
+    return { ok: true, environment: "production", mode: "live", isTestMode: false };
+  }
+
+  if (ALLOWED_TEST_ENVIRONMENTS.has(envName)) {
+    if (liveEnabled) {
+      return {
+        ok: false,
+        status: 403,
+        error: "Live Razorpay payments are strictly forbidden in staging/development environments.",
+        errorCode: "LIVE_PAYMENTS_FORBIDDEN",
+      };
+    }
+    if (!testEnabled) {
+      return {
+        ok: false,
+        status: 503,
+        error: "Razorpay test-mode billing is disabled in this environment.",
+        errorCode: "PAYMENTS_DISABLED",
+      };
+    }
+    if (operation === "new_checkout" && killSwitch) {
+      return {
+        ok: false,
+        status: 503,
+        error: "New subscription checkouts are temporarily paused by emergency kill switch.",
+        errorCode: "BILLING_CHECKOUT_PAUSED",
+      };
+    }
+    return { ok: true, environment: envName, mode: "test", isTestMode: true };
+  }
+
+  return {
+    ok: false,
+    status: 403,
+    error: "Unknown billing environment rejected (fail-closed).",
+    errorCode: "TEST_PAYMENTS_BLOCKED_IN_PRODUCTION",
+  };
 }
 
 /**
@@ -106,23 +208,47 @@ export function assertNonProductionTestBillingEnv(
  *   such as `rzp_test_1DP5mmOlF5G5ag` while rejecting swapped Key Secrets or placeholder values).
  * - Never echoes the key value in error messages.
  */
-export function assertRazorpayTestModeKey(keyId: string | undefined):
-  | { ok: true; keyId: string }
+export function assertRazorpayKeyForMode(
+  keyId: string | undefined,
+  mode: BillingMode,
+):
+  | { ok: true; keyId: string; mode: BillingMode }
   | { ok: false; status: number; error: string; errorCode: string } {
   const clean = normalizeEnvSecret(keyId);
   if (!clean) {
     return {
       ok: false,
       status: 503,
-      error: "Razorpay test-mode credentials are not configured.",
+      error: `Razorpay ${mode}-mode credentials are not configured.`,
       errorCode: "PAYMENTS_NOT_CONFIGURED",
     };
   }
-  if (clean.toLowerCase().startsWith("rzp_live_")) {
+  const lower = clean.toLowerCase();
+  if (mode === "live") {
+    if (lower.startsWith("rzp_test_")) {
+      return {
+        ok: false,
+        status: 403,
+        error: "Razorpay test-mode keys (rzp_test_*) are permanently forbidden in production live mode.",
+        errorCode: "TEST_KEY_FORBIDDEN_IN_PRODUCTION",
+      };
+    }
+    if (!RZP_LIVE_KEY_ID_RE.test(clean)) {
+      return {
+        ok: false,
+        status: 400,
+        error: "Invalid Razorpay live key ID format. Configure a valid rzp_live_<alphanumeric> key ID.",
+        errorCode: "INVALID_LIVE_KEY_ID",
+      };
+    }
+    return { ok: true, keyId: clean, mode: "live" };
+  }
+
+  if (lower.startsWith("rzp_live_")) {
     return {
       ok: false,
       status: 403,
-      error: "Live Razorpay keys are forbidden in Phase 6B. Use rzp_test_ credentials only.",
+      error: "Live Razorpay keys are forbidden in non-production test mode. Use rzp_test_ credentials only.",
       errorCode: "LIVE_PAYMENTS_FORBIDDEN",
     };
   }
@@ -135,7 +261,51 @@ export function assertRazorpayTestModeKey(keyId: string | undefined):
       errorCode: "INVALID_TEST_KEY_ID",
     };
   }
-  return { ok: true, keyId: clean };
+  return { ok: true, keyId: clean, mode: "test" };
+}
+
+export function assertRazorpayTestModeKey(keyId: string | undefined):
+  | { ok: true; keyId: string }
+  | { ok: false; status: number; error: string; errorCode: string } {
+  const res = assertRazorpayKeyForMode(keyId, "test");
+  return res.ok ? { ok: true, keyId: res.keyId } : res;
+}
+
+export function resolveRazorpayCredentialsForMode(
+  mode: BillingMode,
+  env: EnvReader = defaultEnv(),
+): { keyId: string; keySecret: string; webhookSecret: string } {
+  if (mode === "live") {
+    return {
+      keyId: normalizeEnvSecret(env.get("RAZORPAY_LIVE_KEY_ID") || env.get("RAZORPAY_KEY_ID")),
+      keySecret: normalizeEnvSecret(env.get("RAZORPAY_LIVE_KEY_SECRET") || env.get("RAZORPAY_KEY_SECRET")),
+      webhookSecret: normalizeEnvSecret(env.get("RAZORPAY_LIVE_WEBHOOK_SECRET") || env.get("RAZORPAY_WEBHOOK_SECRET")),
+    };
+  }
+  return {
+    keyId: normalizeEnvSecret(env.get("RAZORPAY_TEST_KEY_ID") || env.get("RAZORPAY_KEY_ID")),
+    keySecret: normalizeEnvSecret(env.get("RAZORPAY_TEST_KEY_SECRET") || env.get("RAZORPAY_KEY_SECRET")),
+    webhookSecret: normalizeEnvSecret(env.get("RAZORPAY_TEST_WEBHOOK_SECRET") || env.get("RAZORPAY_WEBHOOK_SECRET")),
+  };
+}
+
+export function resolveRazorpayPlanIdForMode(
+  planCode: string,
+  mode: BillingMode,
+  dbTestPlanId: string | null | undefined,
+  dbLivePlanId: string | null | undefined,
+  env: EnvReader = defaultEnv(),
+): string {
+  const code = String(planCode || "").trim().toUpperCase();
+  if (code !== "PRO" && code !== "BUSINESS") {
+    return "";
+  }
+  if (mode === "live") {
+    const fromLiveEnv = env.get(`RAZORPAY_LIVE_PLAN_ID_${code}`);
+    return normalizeEnvSecret(fromLiveEnv || dbLivePlanId || "");
+  }
+  const fromTestEnv = env.get(`RAZORPAY_TEST_PLAN_ID_${code}`) || env.get(`RAZORPAY_PLAN_ID_${code}`);
+  return normalizeEnvSecret(fromTestEnv || dbTestPlanId || "");
 }
 
 export function resolveRazorpayPlanId(
@@ -143,13 +313,7 @@ export function resolveRazorpayPlanId(
   dbTestPlanId: string | null | undefined,
   env: EnvReader = defaultEnv(),
 ): string {
-  const fromEnv =
-    planCode === "PRO"
-      ? env.get("RAZORPAY_PLAN_ID_PRO")
-      : planCode === "BUSINESS"
-      ? env.get("RAZORPAY_PLAN_ID_BUSINESS")
-      : "";
-  return normalizeEnvSecret(fromEnv || dbTestPlanId || "");
+  return resolveRazorpayPlanIdForMode(planCode, "test", dbTestPlanId, null, env);
 }
 
 export function timingSafeEqualHex(a: string, b: string): boolean {
@@ -248,8 +412,9 @@ export async function razorpayApiRequest(
   keyId: string,
   keySecret: string,
   body?: Record<string, unknown>,
+  expectedMode: BillingMode = "test",
 ): Promise<RazorpayApiResult> {
-  const keyCheck = assertRazorpayTestModeKey(keyId);
+  const keyCheck = assertRazorpayKeyForMode(keyId, expectedMode);
   if (!keyCheck.ok) {
     return {
       ok: false,
@@ -357,6 +522,7 @@ export async function verifyCapturedSubscriptionChargeWithRazorpay(
     expectedOwnerId: string;
     expectedPlanCode?: string | null;
     allowCompletedSubscription?: boolean;
+    expectedMode?: BillingMode;
   },
 ): Promise<VerifiedSubscriptionChargeResult> {
   const {
@@ -368,6 +534,7 @@ export async function verifyCapturedSubscriptionChargeWithRazorpay(
     expectedOwnerId,
     expectedPlanCode,
     allowCompletedSubscription,
+    expectedMode = "test",
   } = params;
 
   if (
@@ -388,8 +555,8 @@ export async function verifyCapturedSubscriptionChargeWithRazorpay(
   }
 
   const [payResp, subResp] = await Promise.all([
-    razorpayApiRequest("GET", `/payments/${encodeURIComponent(paymentId)}`, keyId, keySecret),
-    razorpayApiRequest("GET", `/subscriptions/${encodeURIComponent(subscriptionId)}`, keyId, keySecret),
+    razorpayApiRequest("GET", `/payments/${encodeURIComponent(paymentId)}`, keyId, keySecret, undefined, expectedMode),
+    razorpayApiRequest("GET", `/subscriptions/${encodeURIComponent(subscriptionId)}`, keyId, keySecret, undefined, expectedMode),
   ]);
 
   if (!payResp.ok || !subResp.ok) {
@@ -537,6 +704,8 @@ export async function verifyCapturedSubscriptionChargeWithRazorpay(
     `/invoices/${encodeURIComponent(invoiceId)}`,
     keyId,
     keySecret,
+    undefined,
+    expectedMode,
   );
   if (!invResp.ok) {
     return {
@@ -638,6 +807,7 @@ export async function cancelRazorpaySubscription(
   keySecret: string,
   subscriptionId: string,
   cancelAtCycleEnd: boolean,
+  expectedMode: BillingMode = "test",
 ): Promise<CancelRazorpaySubscriptionResult> {
   const cleanSub = normalizeEnvSecret(subscriptionId);
   if (!isValidRazorpaySubscriptionId(cleanSub)) {
@@ -656,6 +826,7 @@ export async function cancelRazorpaySubscription(
     keyId,
     keySecret,
     { cancel_at_cycle_end: cancelAtCycleEnd ? 1 : 0 },
+    expectedMode,
   );
 
   if (resp.ok) {
@@ -684,7 +855,7 @@ export async function cancelRazorpaySubscription(
       lowerDesc.includes("not cancellable"))
   ) {
     // Confirm live state from Razorpay to ensure we don't mask a real error
-    const check = await razorpayApiRequest("GET", `/subscriptions/${encodeURIComponent(cleanSub)}`, keyId, keySecret);
+    const check = await razorpayApiRequest("GET", `/subscriptions/${encodeURIComponent(cleanSub)}`, keyId, keySecret, undefined, expectedMode);
     const liveSt = String(check.data.status || "").trim().toLowerCase();
     if (check.ok && (liveSt === "cancelled" || liveSt === "completed" || liveSt === "expired")) {
       return {
@@ -711,6 +882,7 @@ export async function fetchRazorpaySubscriptionAndInvoices(
   keyId: string,
   keySecret: string,
   subscriptionId: string,
+  expectedMode: BillingMode = "test",
 ): Promise<
   | {
       ok: true;
@@ -737,8 +909,8 @@ export async function fetchRazorpaySubscriptionAndInvoices(
   }
 
   const [subResp, invResp] = await Promise.all([
-    razorpayApiRequest("GET", `/subscriptions/${encodeURIComponent(cleanSub)}`, keyId, keySecret),
-    razorpayApiRequest("GET", `/invoices?subscription_id=${encodeURIComponent(cleanSub)}&count=10`, keyId, keySecret),
+    razorpayApiRequest("GET", `/subscriptions/${encodeURIComponent(cleanSub)}`, keyId, keySecret, undefined, expectedMode),
+    razorpayApiRequest("GET", `/invoices?subscription_id=${encodeURIComponent(cleanSub)}&count=10`, keyId, keySecret, undefined, expectedMode),
   ]);
 
   if (!subResp.ok) {
@@ -769,4 +941,267 @@ export async function fetchRazorpaySubscriptionAndInvoices(
   );
 
   return { ok: true, subscription: subResp.data, invoices };
+}
+
+export type VerifiedRazorpayRefundResult =
+  | {
+      ok: true;
+      refundId: string;
+      paymentId: string;
+      amountMinor: number;
+      currency: string;
+      status: "PENDING" | "PROCESSED" | "FAILED";
+      speedRequested: string;
+      speedProcessed: string;
+      acquirerArn: string;
+      createdAtIso: string | null;
+    }
+  | {
+      ok: false;
+      retryable: boolean;
+      status: number;
+      errorCode: string;
+      error: string;
+    };
+
+/**
+ * Authoritatively verifies a Razorpay refund object via `GET /v1/refunds/:id`
+ * before mutating payment refund totals or revoking any subscription.
+ */
+export async function verifyRazorpayRefundWithApi(
+  keyId: string,
+  keySecret: string,
+  refundId: string,
+  expectedPaymentId: string | null,
+  expectedMode: BillingMode = "test",
+): Promise<VerifiedRazorpayRefundResult> {
+  const cleanRefundId = normalizeEnvSecret(refundId);
+  if (!isValidRazorpayRefundId(cleanRefundId)) {
+    return {
+      ok: false,
+      retryable: false,
+      status: 400,
+      errorCode: "INVALID_REFUND_ID",
+      error: "Valid Razorpay refund ID is required.",
+    };
+  }
+
+  const resp = await razorpayApiRequest(
+    "GET",
+    `/refunds/${encodeURIComponent(cleanRefundId)}`,
+    keyId,
+    keySecret,
+    undefined,
+    expectedMode,
+  );
+  if (!resp.ok) {
+    const errObj = (resp.data?.error as { code?: string; description?: string } | undefined) || {};
+    const errCode = String(errObj.code || "");
+    const isKeyBlock =
+      errCode === "TEST_KEY_FORBIDDEN_IN_PRODUCTION" ||
+      errCode === "LIVE_PAYMENTS_FORBIDDEN";
+    return {
+      ok: false,
+      retryable: resp.retryable,
+      status: isKeyBlock ? 403 : resp.retryable ? 503 : 402,
+      errorCode: isKeyBlock
+        ? errCode
+        : resp.retryable
+        ? "PROVIDER_VERIFICATION_UNAVAILABLE"
+        : "REFUND_VERIFICATION_FAILED",
+      error: isKeyBlock
+        ? String(errObj.description || "Cross-environment Razorpay key rejected.")
+        : resp.retryable
+        ? "Razorpay refund verification API temporarily unavailable."
+        : "Refund record could not be confirmed with Razorpay.",
+    };
+  }
+
+  const d = resp.data;
+  const apiId = String(d.id || "").trim();
+  const apiPayId = String(d.payment_id || "").trim();
+  const apiCurrency = String(d.currency || "").trim().toUpperCase();
+  const apiAmount = Number(d.amount);
+  const rawStatus = String(d.status || "").trim().toLowerCase();
+
+  if (apiId !== cleanRefundId || !isValidRazorpayPaymentId(apiPayId)) {
+    return {
+      ok: false,
+      retryable: false,
+      status: 403,
+      errorCode: "REFUND_ID_MISMATCH",
+      error: "Razorpay refund identifier or parent payment ID mismatch.",
+    };
+  }
+  if (expectedPaymentId && apiPayId !== expectedPaymentId) {
+    return {
+      ok: false,
+      retryable: false,
+      status: 403,
+      errorCode: "REFUND_PAYMENT_MISMATCH",
+      error: "Refund parent payment ID does not match webhook payload.",
+    };
+  }
+  if (apiCurrency !== "INR" || !Number.isInteger(apiAmount) || apiAmount <= 0) {
+    return {
+      ok: false,
+      retryable: false,
+      status: 400,
+      errorCode: "INVALID_REFUND_AMOUNT",
+      error: "Verified refund currency or amount is invalid.",
+    };
+  }
+
+  const mappedStatus: "PENDING" | "PROCESSED" | "FAILED" =
+    rawStatus === "processed" ? "PROCESSED" : rawStatus === "failed" ? "FAILED" : "PENDING";
+  const acq = (d.acquirer_data as Record<string, unknown> | undefined) || {};
+
+  return {
+    ok: true,
+    refundId: apiId,
+    paymentId: apiPayId,
+    amountMinor: apiAmount,
+    currency: apiCurrency,
+    status: mappedStatus,
+    speedRequested: String(d.speed_requested || "").trim().slice(0, 40),
+    speedProcessed: String(d.speed_processed || "").trim().slice(0, 40),
+    acquirerArn: String(acq.arn || acq.rrn || "").trim().slice(0, 128),
+    createdAtIso: epochSecondsToIsoOrNull(d.created_at),
+  };
+}
+
+export type VerifiedRazorpayDisputeResult =
+  | {
+      ok: true;
+      disputeId: string;
+      paymentId: string;
+      amountMinor: number;
+      amountDeductedMinor: number;
+      currency: string;
+      status: "OPEN" | "UNDER_REVIEW" | "ACTION_REQUIRED" | "WON" | "LOST" | "CLOSED";
+      reasonCode: string;
+      phase: string;
+      respondByIso: string | null;
+      createdAtIso: string | null;
+    }
+  | {
+      ok: false;
+      retryable: boolean;
+      status: number;
+      errorCode: string;
+      error: string;
+    };
+
+/**
+ * Authoritatively verifies a Razorpay chargeback/dispute object via `GET /v1/disputes/:id`
+ * before updating dispute records or revoking any subscription on lost disputes.
+ */
+export async function verifyRazorpayDisputeWithApi(
+  keyId: string,
+  keySecret: string,
+  disputeId: string,
+  expectedPaymentId: string | null,
+  expectedMode: BillingMode = "test",
+): Promise<VerifiedRazorpayDisputeResult> {
+  const cleanDispId = normalizeEnvSecret(disputeId);
+  if (!isValidRazorpayDisputeId(cleanDispId)) {
+    return {
+      ok: false,
+      retryable: false,
+      status: 400,
+      errorCode: "INVALID_DISPUTE_ID",
+      error: "Valid Razorpay dispute ID is required.",
+    };
+  }
+
+  const resp = await razorpayApiRequest(
+    "GET",
+    `/disputes/${encodeURIComponent(cleanDispId)}`,
+    keyId,
+    keySecret,
+    undefined,
+    expectedMode,
+  );
+  if (!resp.ok) {
+    const errObj = (resp.data?.error as { code?: string; description?: string } | undefined) || {};
+    const errCode = String(errObj.code || "");
+    const isKeyBlock =
+      errCode === "TEST_KEY_FORBIDDEN_IN_PRODUCTION" ||
+      errCode === "LIVE_PAYMENTS_FORBIDDEN";
+    return {
+      ok: false,
+      retryable: resp.retryable,
+      status: isKeyBlock ? 403 : resp.retryable ? 503 : 402,
+      errorCode: isKeyBlock
+        ? errCode
+        : resp.retryable
+        ? "PROVIDER_VERIFICATION_UNAVAILABLE"
+        : "DISPUTE_VERIFICATION_FAILED",
+      error: isKeyBlock
+        ? String(errObj.description || "Cross-environment Razorpay key rejected.")
+        : resp.retryable
+        ? "Razorpay dispute verification API temporarily unavailable."
+        : "Dispute record could not be confirmed with Razorpay.",
+    };
+  }
+
+  const d = resp.data;
+  const apiId = String(d.id || "").trim();
+  const apiPayId = String(d.payment_id || "").trim();
+  const apiCurrency = String(d.currency || "").trim().toUpperCase();
+  const apiAmount = Number(d.amount);
+  const apiDeducted = Number(d.amount_deducted ?? 0);
+  const rawStatus = String(d.status || "").trim().toLowerCase();
+
+  if (apiId !== cleanDispId || !isValidRazorpayPaymentId(apiPayId)) {
+    return {
+      ok: false,
+      retryable: false,
+      status: 403,
+      errorCode: "DISPUTE_ID_MISMATCH",
+      error: "Razorpay dispute identifier or parent payment ID mismatch.",
+    };
+  }
+  if (expectedPaymentId && apiPayId !== expectedPaymentId) {
+    return {
+      ok: false,
+      retryable: false,
+      status: 403,
+      errorCode: "DISPUTE_PAYMENT_MISMATCH",
+      error: "Dispute parent payment ID does not match webhook payload.",
+    };
+  }
+  if (apiCurrency !== "INR" || !Number.isInteger(apiAmount) || apiAmount <= 0) {
+    return {
+      ok: false,
+      retryable: false,
+      status: 400,
+      errorCode: "INVALID_DISPUTE_AMOUNT",
+      error: "Verified dispute currency or amount is invalid.",
+    };
+  }
+
+  const statusMap: Record<string, "OPEN" | "UNDER_REVIEW" | "ACTION_REQUIRED" | "WON" | "LOST" | "CLOSED"> = {
+    open: "OPEN",
+    under_review: "UNDER_REVIEW",
+    action_required: "ACTION_REQUIRED",
+    won: "WON",
+    lost: "LOST",
+    closed: "CLOSED",
+  };
+  const mappedStatus = statusMap[rawStatus] || "OPEN";
+
+  return {
+    ok: true,
+    disputeId: apiId,
+    paymentId: apiPayId,
+    amountMinor: apiAmount,
+    amountDeductedMinor: Number.isFinite(apiDeducted) && apiDeducted > 0 ? Math.trunc(apiDeducted) : 0,
+    currency: apiCurrency,
+    status: mappedStatus,
+    reasonCode: String(d.reason_code || "").trim().slice(0, 80),
+    phase: String(d.phase || "").trim().slice(0, 40),
+    respondByIso: epochSecondsToIsoOrNull(d.respond_by),
+    createdAtIso: epochSecondsToIsoOrNull(d.created_at),
+  };
 }

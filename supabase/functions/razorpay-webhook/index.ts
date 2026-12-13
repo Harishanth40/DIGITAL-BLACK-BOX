@@ -13,20 +13,25 @@
 //   * Preserves complimentary `BETA_GRANDFATHERED` PRO access & never deletes customer data.
 
 import {
-  assertNonProductionTestBillingEnv,
-  assertRazorpayTestModeKey,
-  cancelRazorpaySubscription,
+  assertBillingRuntimeEnv,
+  assertRazorpayKeyForMode,
   epochSecondsToIsoOrNull,
+  isValidRazorpayDisputeId,
   isValidRazorpayInvoiceId,
   isValidRazorpayPaymentId,
   isValidRazorpayPlanId,
+  isValidRazorpayRefundId,
   isValidRazorpaySubscriptionId,
   razorpayApiRequest,
-  resolveRazorpayPlanId,
+  resolveRazorpayCredentialsForMode,
+  resolveRazorpayPlanIdForMode,
   sanitizeRazorpayHostedUrl,
   verifyCapturedSubscriptionChargeWithRazorpay,
+  verifyRazorpayDisputeWithApi,
+  verifyRazorpayRefundWithApi,
   verifyRazorpayWebhookSignature,
 } from "../_shared/razorpay.ts";
+import { checkBillingDatabaseMode, cancelVerifiedSuperseded } from "../_shared/billing_guard.ts";
 import { jsonResponse, MAX_PAYLOAD_BYTES, sha256Hex } from "../_shared/security.ts";
 import { initAdminContext, normalizeEnvSecret } from "../_shared/supabase.ts";
 
@@ -46,22 +51,38 @@ const FAILURE_LIFECYCLE_EVENTS = new Set([
   "subscription.pending",
   "subscription.halted",
 ]);
+const REFUND_EVENTS = new Set([
+  "refund.created",
+  "refund.processed",
+  "refund.failed",
+  "payment.refunded",
+]);
+const DISPUTE_EVENTS = new Set([
+  "payment.dispute.created",
+  "payment.dispute.under_review",
+  "payment.dispute.action_required",
+  "payment.dispute.won",
+  "payment.dispute.lost",
+  "payment.dispute.closed",
+]);
 
 Deno.serve(async (req: Request) => {
   if (req.method !== "POST") {
     return jsonResponse({ error: "Method not allowed." }, 405);
   }
 
-  // 1. Fail-closed Production & Test-Mode Gate
-  const envCheck = assertNonProductionTestBillingEnv();
+  // 1. Fail-closed Dual-Mode Webhook Gate (NEVER blocked by emergency checkout kill switch!)
+  const envCheck = assertBillingRuntimeEnv("webhook");
   if (!envCheck.ok) {
     return jsonResponse({ error: envCheck.error, error_code: envCheck.errorCode }, envCheck.status);
   }
 
   const ctx = initAdminContext();
-  const webhookSecret = normalizeEnvSecret(Deno.env.get("RAZORPAY_WEBHOOK_SECRET"));
-  const razorpayKeyId = Deno.env.get("RAZORPAY_KEY_ID");
-  const razorpayKeySecret = normalizeEnvSecret(Deno.env.get("RAZORPAY_KEY_SECRET"));
+  const {
+    keyId: razorpayKeyId,
+    keySecret: razorpayKeySecret,
+    webhookSecret,
+  } = resolveRazorpayCredentialsForMode(envCheck.mode);
 
   if (!ctx.ok || !webhookSecret || webhookSecret.length < 12) {
     return jsonResponse({ error: "Webhook server configuration incomplete." }, 500);
@@ -90,17 +111,20 @@ Deno.serve(async (req: Request) => {
     );
   }
 
-  // 4. Validate Razorpay test-mode API credentials after webhook signature authentication
-  const keyCheck = assertRazorpayTestModeKey(razorpayKeyId);
+  // 4. Validate Razorpay API credentials strictly for active mode after webhook signature authentication
+  const keyCheck = assertRazorpayKeyForMode(razorpayKeyId, envCheck.mode);
   if (!keyCheck.ok) {
     return jsonResponse({ error: keyCheck.error, error_code: keyCheck.errorCode }, keyCheck.status);
   }
   if (!razorpayKeySecret || razorpayKeySecret.length < 12) {
     return jsonResponse(
-      { error: "Razorpay test-mode secret is not configured.", error_code: "PAYMENTS_NOT_CONFIGURED" },
+      { error: `Razorpay ${envCheck.mode}-mode secret is not configured.`, error_code: "PAYMENTS_NOT_CONFIGURED" },
       503,
     );
   }
+
+  const dbGate = await checkBillingDatabaseMode(admin, envCheck.mode);
+  if (!dbGate.ok) return jsonResponse({ error: dbGate.error, error_code: dbGate.errorCode }, dbGate.status);
 
   // 4. Parse verified JSON payload
   let eventBody: Record<string, unknown>;
@@ -137,28 +161,51 @@ Deno.serve(async (req: Request) => {
     ((payloadObj.invoice as Record<string, unknown> | undefined)?.entity as
       | Record<string, unknown>
       | undefined) || {};
+  const refundEntity =
+    ((payloadObj.refund as Record<string, unknown> | undefined)?.entity as
+      | Record<string, unknown>
+      | undefined) || {};
+  const disputeEntity =
+    ((payloadObj.dispute as Record<string, unknown> | undefined)?.entity as
+      | Record<string, unknown>
+      | undefined) || {};
 
-  // Reject any webhook payload claiming live/production mode
+  // Strict symmetric cross-environment payload guard (test webhooks blocked in live prod; live webhooks blocked in staging!)
   const subNotes = (subEntity.notes as Record<string, unknown> | undefined) || {};
   const payNotes = (payEntity.notes as Record<string, unknown> | undefined) || {};
   const notesMode = String(subNotes.mode || payNotes.mode || "").trim().toLowerCase();
   const notesEnv = String(subNotes.environment || payNotes.environment || "").trim().toLowerCase();
-  if (notesMode === "live" || notesMode === "production_live" || notesEnv === "production") {
-    return jsonResponse(
-      { error: "Live/production payment webhooks are forbidden in Phase 6B.", error_code: "LIVE_PAYMENTS_FORBIDDEN" },
-      403,
-    );
+  if (envCheck.isTestMode) {
+    if (notesMode === "live" || notesMode === "live_production" || notesMode === "production_live" || notesEnv === "production") {
+      return jsonResponse(
+        { error: "Live/production payment webhooks are forbidden in non-production test mode.", error_code: "LIVE_PAYMENTS_FORBIDDEN" },
+        403,
+      );
+    }
+  } else {
+    if (notesMode.startsWith("test") || notesEnv === "staging" || notesEnv === "development") {
+      return jsonResponse(
+        { error: "Test-mode webhooks are permanently blocked in production live mode.", error_code: "TEST_PAYMENTS_BLOCKED_IN_PRODUCTION" },
+        403,
+      );
+    }
   }
 
   const rawSubId = String(subEntity.id || invEntity.subscription_id || payEntity.subscription_id || "").trim();
-  const rawPayId = String(payEntity.id || invEntity.payment_id || "").trim();
+  const rawPayId = String(
+    payEntity.id || invEntity.payment_id || refundEntity.payment_id || disputeEntity.payment_id || "",
+  ).trim();
   const rawInvId = String(invEntity.id || payEntity.invoice_id || "").trim();
   const rawPlanId = String(subEntity.plan_id || "").trim();
+  const rawRefundId = String(refundEntity.id || "").trim();
+  const rawDisputeId = String(disputeEntity.id || "").trim();
 
   let providerSubscriptionId = isValidRazorpaySubscriptionId(rawSubId) ? rawSubId : null;
   let providerPaymentId = isValidRazorpayPaymentId(rawPayId) ? rawPayId : null;
   let providerInvoiceId = isValidRazorpayInvoiceId(rawInvId) ? rawInvId : null;
   let providerPlanId = isValidRazorpayPlanId(rawPlanId) ? rawPlanId : null;
+  const providerRefundId = isValidRazorpayRefundId(rawRefundId) ? rawRefundId : null;
+  const providerDisputeId = isValidRazorpayDisputeId(rawDisputeId) ? rawDisputeId : null;
 
   const ownerIdCandidate = String(subNotes.owner_id || payNotes.owner_id || "").trim();
   let ownerIdResolved = UUID_RE.test(ownerIdCandidate) ? ownerIdCandidate : null;
@@ -185,6 +232,7 @@ Deno.serve(async (req: Request) => {
   //    CRITICAL: `subscription.authenticated` & `subscription.activated` NEVER verify/activate here.
   let providerStatusVerified = false;
   const extraMetadata: Record<string, unknown> = {
+    billing_mode: envCheck.mode,
     payment_status: String(payEntity.status || ""),
     subscription_status: String(subEntity.status || ""),
     invoice_status: String(invEntity.status || ""),
@@ -212,6 +260,8 @@ Deno.serve(async (req: Request) => {
       `/invoices/${encodeURIComponent(providerInvoiceId)}`,
       keyCheck.keyId,
       razorpayKeySecret,
+      undefined,
+      envCheck.mode,
     );
     if (!invLookup.ok && invLookup.retryable && CHARGE_ACTIVATION_EVENTS.has(eventType)) {
       return jsonResponse(
@@ -235,6 +285,91 @@ Deno.serve(async (req: Request) => {
     }
   }
 
+  // 5B. Authoritative Razorpay Refund Verification (`refund.created`, `refund.processed`, `refund.failed`, `payment.refunded`)
+  if (REFUND_EVENTS.has(eventType) && providerRefundId) {
+    const refCheck = await verifyRazorpayRefundWithApi(
+      keyCheck.keyId,
+      razorpayKeySecret.trim(),
+      providerRefundId,
+      providerPaymentId,
+      envCheck.mode,
+    );
+    if (!refCheck.ok) {
+      if (refCheck.retryable) {
+        return jsonResponse(
+          { error: refCheck.error, error_code: refCheck.errorCode, retryable: true },
+          503,
+        );
+      }
+      extraMetadata.refund_verification_rejected_code = refCheck.errorCode;
+      extraMetadata.refund_verification_rejected_reason = refCheck.error.slice(0, 200);
+      providerStatusVerified = false;
+    } else {
+      providerStatusVerified = true;
+      providerPaymentId = refCheck.paymentId;
+      amountMinor = refCheck.amountMinor;
+      currencyCode = refCheck.currency;
+      effectiveEventAtIso = refCheck.createdAtIso || effectiveEventAtIso;
+      extraMetadata.provider_refund_id = refCheck.refundId;
+      extraMetadata.refund_status = refCheck.status;
+      extraMetadata.speed_requested = refCheck.speedRequested;
+      extraMetadata.speed_processed = refCheck.speedProcessed;
+      extraMetadata.acquirer_arn = refCheck.acquirerArn;
+      extraMetadata.verified_via_api = true;
+    }
+  }
+
+  // 5C. Authoritative Razorpay Dispute Verification (`payment.dispute.*`)
+  if (DISPUTE_EVENTS.has(eventType) && providerDisputeId) {
+    const dispCheck = await verifyRazorpayDisputeWithApi(
+      keyCheck.keyId,
+      razorpayKeySecret.trim(),
+      providerDisputeId,
+      providerPaymentId,
+      envCheck.mode,
+    );
+    if (!dispCheck.ok) {
+      if (dispCheck.retryable) {
+        return jsonResponse(
+          { error: dispCheck.error, error_code: dispCheck.errorCode, retryable: true },
+          503,
+        );
+      }
+      extraMetadata.dispute_verification_rejected_code = dispCheck.errorCode;
+      extraMetadata.dispute_verification_rejected_reason = dispCheck.error.slice(0, 200);
+      providerStatusVerified = false;
+    } else {
+      providerStatusVerified = true;
+      providerPaymentId = dispCheck.paymentId;
+      amountMinor = dispCheck.amountMinor;
+      currencyCode = dispCheck.currency;
+      effectiveEventAtIso = dispCheck.createdAtIso || effectiveEventAtIso;
+      extraMetadata.provider_dispute_id = dispCheck.disputeId;
+      extraMetadata.dispute_status = dispCheck.status;
+      extraMetadata.amount_deducted_minor = dispCheck.amountDeductedMinor;
+      extraMetadata.reason_code = dispCheck.reasonCode;
+      extraMetadata.phase = dispCheck.phase;
+      if (dispCheck.respondByIso) {
+        extraMetadata.respond_by = dispCheck.respondByIso;
+      }
+      extraMetadata.verified_via_api = true;
+    }
+  }
+
+  // Resolve owner from DB before RPC if needed for post-RPC superseded cancellation on refunds/disputes
+  if (providerPaymentId) {
+    const { data: payTx, error: payErr } = await admin
+      .from("payment_transactions")
+      .select("owner_id,is_test_mode,billing_provider")
+      .eq("provider_payment_id", providerPaymentId)
+      .maybeSingle();
+    if (payErr) return jsonResponse({ error: "Payment identity lookup failed." }, 503);
+    if (payTx && (payTx.is_test_mode !== envCheck.isTestMode || payTx.billing_provider !== "RAZORPAY" || (ownerIdResolved && ownerIdResolved !== payTx.owner_id))) {
+      return jsonResponse({ error: "Payment identity or mode mismatch.", error_code: "PAYMENT_IDENTITY_OR_MODE_MISMATCH" }, 409);
+    }
+    if (payTx?.owner_id) ownerIdResolved = String(payTx.owner_id);
+  }
+
   // On failed renewal lifecycle events (`subscription.pending` / `subscription.halted`), fetch hosted retry `short_url`
   if (FAILURE_LIFECYCLE_EVENTS.has(eventType) && !extraMetadata.short_url && providerSubscriptionId) {
     const subLookup = await razorpayApiRequest(
@@ -242,6 +377,8 @@ Deno.serve(async (req: Request) => {
       `/subscriptions/${encodeURIComponent(providerSubscriptionId)}`,
       keyCheck.keyId,
       razorpayKeySecret,
+      undefined,
+      envCheck.mode,
     );
     if (subLookup.ok) {
       const subShortUrl = sanitizeRazorpayHostedUrl(subLookup.data.short_url);
@@ -258,15 +395,19 @@ Deno.serve(async (req: Request) => {
   if (CHARGE_ACTIVATION_EVENTS.has(eventType) && !NEVER_ACTIVATE_MANDATE_EVENTS.has(eventType)) {
     // Resolve authoritative owner & plan from our DB first (server binding beats webhook notes!)
     if (providerSubscriptionId) {
-      const { data: txRow } = await admin
+      const { data: txRow, error: txErr } = await admin
         .from("payment_transactions")
         .select("owner_id, plan_code, provider_plan_id")
         .eq("provider_subscription_id", providerSubscriptionId)
+        .eq("billing_provider", "RAZORPAY")
+        .eq("is_test_mode", envCheck.isTestMode)
         .order("created_at", { ascending: false })
         .limit(1)
         .maybeSingle();
 
+      if (txErr) return jsonResponse({ error: "Subscription payment lookup failed." }, 503);
       if (txRow) {
+        if (ownerIdResolved && ownerIdResolved !== txRow.owner_id) return jsonResponse({ error: "Subscription owner mismatch." }, 409);
         ownerIdResolved = txRow.owner_id;
         if (txRow.plan_code === "PRO" || txRow.plan_code === "BUSINESS") {
           planCodeResolved = txRow.plan_code;
@@ -275,13 +416,17 @@ Deno.serve(async (req: Request) => {
           providerPlanId = txRow.provider_plan_id;
         }
       } else {
-        const { data: subRow } = await admin
+        const { data: subRow, error: subErr } = await admin
           .from("user_subscriptions")
           .select("owner_id, plan_code")
-          .or(`external_subscription_id.eq.${providerSubscriptionId},superseded_subscription_id.eq.${providerSubscriptionId}`)
+          .eq("external_subscription_id", providerSubscriptionId)
+          .eq("billing_provider", "RAZORPAY")
+          .eq("is_test_subscription", envCheck.isTestMode)
           .limit(1)
           .maybeSingle();
+        if (subErr) return jsonResponse({ error: "Subscription lookup failed." }, 503);
         if (subRow) {
+          if (ownerIdResolved && ownerIdResolved !== subRow.owner_id) return jsonResponse({ error: "Subscription owner mismatch." }, 409);
           ownerIdResolved = subRow.owner_id;
           if (subRow.plan_code === "PRO" || subRow.plan_code === "BUSINESS") {
             planCodeResolved = subRow.plan_code;
@@ -298,13 +443,18 @@ Deno.serve(async (req: Request) => {
     ) {
       const { data: planRow } = await admin
         .from("subscription_plans")
-        .select("plan_code, price_monthly_minor, razorpay_test_plan_id, is_active")
+        .select("plan_code, price_monthly_minor, razorpay_test_plan_id, razorpay_live_plan_id, is_active")
         .eq("plan_code", planCodeResolved)
         .eq("is_active", true)
         .maybeSingle();
 
       const expectedRzpPlanId = planRow
-        ? resolveRazorpayPlanId(planCodeResolved, planRow.razorpay_test_plan_id)
+        ? resolveRazorpayPlanIdForMode(
+            planCodeResolved,
+            envCheck.mode,
+            planRow.razorpay_test_plan_id,
+            planRow.razorpay_live_plan_id,
+          )
         : "";
 
       if (planRow && Number(planRow.price_monthly_minor) > 0 && isValidRazorpayPlanId(expectedRzpPlanId)) {
@@ -320,6 +470,7 @@ Deno.serve(async (req: Request) => {
             expectedOwnerId: ownerIdResolved,
             expectedPlanCode: planCodeResolved,
             allowCompletedSubscription: true,
+            expectedMode: envCheck.mode,
           },
         );
 
@@ -415,38 +566,37 @@ Deno.serve(async (req: Request) => {
     processing_note: string;
   };
 
-  // Zero-double-charge guarantee on webhook-driven PRO -> BUSINESS upgrades:
-  // if `apply_razorpay_verified_charge_v2` recorded a pending superseded subscription, cancel it now!
+  // Zero-double-charge & post-refund/post-dispute cancellation guarantee:
+  // If `apply_razorpay_verified_charge_v2`, `apply_razorpay_refund_event` (full refund),
+  // or `apply_razorpay_dispute_event` (lost dispute) queued a subscription for immediate
+  // cancellation (`superseded_cancel_status` PENDING/RETRY_PENDING), cancel it on Razorpay now!
   if (
-    !result.was_duplicate &&
-    CHARGE_ACTIVATION_EVENTS.has(eventType) &&
+    result.processing_status === "PROCESSED" &&
+    (CHARGE_ACTIVATION_EVENTS.has(eventType) || REFUND_EVENTS.has(eventType) || DISPUTE_EVENTS.has(eventType)) &&
     providerStatusVerified &&
     ownerIdResolved
   ) {
-    const { data: supRow } = await admin
+    const { data: supRow, error: supErr } = await admin
       .from("user_subscriptions")
       .select("superseded_subscription_id, superseded_cancel_status")
       .eq("owner_id", ownerIdResolved)
       .maybeSingle();
 
+    if (supErr) return jsonResponse({ error: "Pending cancellation lookup failed." }, 503);
     const supId = String(supRow?.superseded_subscription_id || "").trim();
     if (
       isValidRazorpaySubscriptionId(supId) &&
       (supRow?.superseded_cancel_status === "PENDING" || supRow?.superseded_cancel_status === "RETRY_PENDING")
     ) {
-      const supRes = await cancelRazorpaySubscription(keyCheck.keyId, razorpayKeySecret, supId, false);
-      await admin.rpc("mark_superseded_subscription_canceled", {
-        p_owner_id: ownerIdResolved,
-        p_superseded_subscription_id: supId,
-        p_canceled: supRes.ok,
-        p_note: supRes.ok ? "Canceled automatically after verified webhook upgrade" : supRes.error,
-      });
+      const supRes = await cancelVerifiedSuperseded(admin, keyCheck.keyId, razorpayKeySecret, ownerIdResolved, supId, envCheck.mode);
+      if (!supRes.ok) return jsonResponse({ error: supRes.error, error_code: supRes.errorCode }, supRes.status);
     }
   }
 
   return jsonResponse({
     received: true,
-    is_test_mode: true,
+    is_test_mode: envCheck.isTestMode,
+    billing_mode: envCheck.mode,
     provider_event_id: providerEventId,
     webhook_event_id: result.webhook_event_id,
     duplicate: Boolean(result.was_duplicate),

@@ -2017,7 +2017,7 @@ class TestPhase6BRazorpayPayments(unittest.TestCase):
         hook_src = _read("supabase", "functions", "razorpay-webhook", "index.ts")
         self.assertLess(
             hook_src.index("verifyRazorpayWebhookSignature("),
-            hook_src.index("assertRazorpayTestModeKey("),
+            hook_src.index("assertRazorpayKeyForMode("),
             "razorpay-webhook must authenticate X-Razorpay-Signature BEFORE checking RAZORPAY_KEY_ID",
         )
 

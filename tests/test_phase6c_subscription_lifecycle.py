@@ -1674,7 +1674,8 @@ class TestPhase6CSubscriptionLifecycle(unittest.TestCase):
         self.assertIn("../_shared/supabase.ts", life_ts)
         self.assertIn("initAdminContext", life_ts)
         self.assertIn("verifyAuthenticatedUserJwt", life_ts)
-        self.assertIn("assertNonProductionTestBillingEnv", life_ts)
+        self.assertIn("assertBillingRuntimeEnv", life_ts)
+        self.assertIn("assertRazorpayKeyForMode", life_ts)
         self.assertNotIn("SUPABASE_SERVICE_ROLE_KEY", life_ts)
         self.assertNotIn("SUPABASE_ANON_KEY", life_ts)
 

@@ -25,6 +25,10 @@ services:
         value: "production"
       - key: RAZORPAY_TEST_MODE_ENABLED
         value: "false"
+      - key: RAZORPAY_LIVE_MODE_ENABLED
+        value: "false"
+      - key: BILLING_EMERGENCY_KILL_SWITCH
+        value: "false"
       - key: FORCE_HTTPS
         value: "1"
       - key: TRUST_PROXY_COUNT

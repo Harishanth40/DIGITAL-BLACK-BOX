@@ -427,8 +427,16 @@ class SupabaseClient:
     ) -> List[Dict[str, Any]]:
         """
         Read-only RLS-scoped customer payment history (`payment_transactions`).
-        Falls back gracefully on pre-0004 columns (`42703`) or pre-6B table (`42P01`/`PGRST205`).
+        Falls back gracefully across Phase 6D -> 6C -> 6B columns (`42703`) or pre-6B table (`42P01`/`PGRST205`).
         """
+        phase6d_select = (
+            "id,owner_id,plan_code,billing_provider,is_test_mode,transaction_kind,"
+            "provider_plan_id,provider_subscription_id,provider_invoice_id,provider_payment_id,"
+            "billing_period_start,billing_period_end,invoice_short_url,"
+            "amount_minor,refunded_amount_minor,refund_status,dispute_status,last_refund_at,last_dispute_at,"
+            "currency_code,status,signature_verified,provider_status_verified,"
+            "failure_code,failure_reason,created_at,updated_at"
+        )
         phase6c_select = (
             "id,owner_id,plan_code,billing_provider,is_test_mode,transaction_kind,"
             "provider_plan_id,provider_subscription_id,provider_invoice_id,provider_payment_id,"
@@ -443,7 +451,7 @@ class SupabaseClient:
             "failure_code,failure_reason,created_at,updated_at"
         )
         lim = str(max(1, min(100, int(limit))))
-        for select_cols in (phase6c_select, legacy_select):
+        for select_cols in (phase6d_select, phase6c_select, legacy_select):
             query = urllib.parse.urlencode(
                 {
                     "select": select_cols,
@@ -458,12 +466,74 @@ class SupabaseClient:
                 )
                 return rows if isinstance(rows, list) else []
             except SupabaseError as exc:
-                if select_cols == phase6c_select and self._is_missing_column_error(exc):
+                if select_cols != legacy_select and self._is_missing_column_error(exc):
                     continue
                 if self._is_missing_phase6a_table_error(exc):
                     return []
                 raise
         return []
+
+    def list_payment_refunds(
+        self, access_token: str, limit: int = 30
+    ) -> List[Dict[str, Any]]:
+        """
+        Read-only RLS-scoped customer refund history (`payment_refunds`).
+        Requests strictly the column-scoped columns granted to `authenticated` (excludes `metadata`).
+        Falls back to `[]` ONLY if Phase 6D migration `0008` is not yet deployed (`42P01`/`PGRST205`).
+        """
+        query = urllib.parse.urlencode(
+            {
+                "select": (
+                    "id,owner_id,payment_transaction_id,provider,is_test_mode,"
+                    "provider_refund_id,provider_payment_id,amount_minor,currency_code,"
+                    "status,speed_requested,speed_processed,acquirer_arn,"
+                    "failure_reason,provider_created_at,created_at,updated_at"
+                ),
+                "order": "created_at.desc",
+                "limit": str(max(1, min(100, int(limit)))),
+            }
+        )
+        url = f"{self.config.supabase_url}/rest/v1/payment_refunds?{query}"
+        try:
+            _, _, rows = self._request_json(
+                "GET", url, headers=self._auth_headers(access_token)
+            )
+            return rows if isinstance(rows, list) else []
+        except SupabaseError as exc:
+            if self._is_missing_phase6a_table_error(exc):
+                return []
+            raise
+
+    def list_payment_disputes(
+        self, access_token: str, limit: int = 30
+    ) -> List[Dict[str, Any]]:
+        """
+        Read-only RLS-scoped customer dispute history (`payment_disputes`).
+        Requests strictly the column-scoped columns granted to `authenticated` (excludes `metadata`).
+        Falls back to `[]` ONLY if Phase 6D migration `0008` is not yet deployed (`42P01`/`PGRST205`).
+        """
+        query = urllib.parse.urlencode(
+            {
+                "select": (
+                    "id,owner_id,payment_transaction_id,provider,is_test_mode,"
+                    "provider_dispute_id,provider_payment_id,amount_minor,amount_deducted_minor,"
+                    "currency_code,reason_code,phase,status,respond_by,"
+                    "provider_created_at,resolved_at,created_at,updated_at"
+                ),
+                "order": "created_at.desc",
+                "limit": str(max(1, min(100, int(limit)))),
+            }
+        )
+        url = f"{self.config.supabase_url}/rest/v1/payment_disputes?{query}"
+        try:
+            _, _, rows = self._request_json(
+                "GET", url, headers=self._auth_headers(access_token)
+            )
+            return rows if isinstance(rows, list) else []
+        except SupabaseError as exc:
+            if self._is_missing_phase6a_table_error(exc):
+                return []
+            raise
 
     def list_billing_notifications(
         self, access_token: str, limit: int = 20

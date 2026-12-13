@@ -29,7 +29,7 @@ _CSP_POLICY = (
     "form-action 'self'"
 )
 
-# Narrowly scoped CSP applied ONLY on /cloud/billing when RAZORPAY_TEST_MODE_ENABLED=true
+# Narrowly scoped CSP applied ONLY on /cloud/billing when Razorpay checkout is enabled (live or test) and not paused
 _BILLING_RAZORPAY_CSP_POLICY = (
     "default-src 'self'; "
     "script-src 'self' https://checkout.razorpay.com; "
@@ -181,8 +181,7 @@ def create_app(
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         allow_rzp_checkout = (
             request.path == "/cloud/billing"
-            and bool(resolved_client.config.razorpay_test_mode_enabled)
-            and resolved_client.config.billing_environment != "production"
+            and bool(resolved_client.config.new_checkouts_allowed)
         )
         response.headers.setdefault(
             "Permissions-Policy",

@@ -19,13 +19,19 @@ import {
   type EnvReader,
 } from "../supabase/functions/_shared/supabase_keys.ts";
 import {
+  assertBillingRuntimeEnv,
   assertNonProductionTestBillingEnv,
+  assertRazorpayKeyForMode,
   assertRazorpayTestModeKey,
   cancelRazorpaySubscription,
   fetchRazorpaySubscriptionAndInvoices,
   hmacSha256Hex,
+  resolveRazorpayCredentialsForMode,
+  resolveRazorpayPlanIdForMode,
   sanitizeRazorpayHostedUrl,
   verifyCapturedSubscriptionChargeWithRazorpay,
+  verifyRazorpayDisputeWithApi,
+  verifyRazorpayRefundWithApi,
   verifyRazorpaySubscriptionSignature,
   verifyRazorpayWebhookSignature,
 } from "../supabase/functions/_shared/razorpay.ts";
@@ -427,6 +433,275 @@ test("Phase 6C fetchRazorpaySubscriptionAndInvoices fails closed with retryable 
       assert.equal(res.retryable, true);
       assert.equal(res.status, 503);
       assert.equal(res.errorCode, "PROVIDER_VERIFICATION_UNAVAILABLE");
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("Phase 6D assertBillingRuntimeEnv enforces fail-closed dual-mode isolation and selective emergency kill switch", () => {
+  // 1. Default unset env -> production, disabled (503 LIVE_PAYMENTS_DISABLED)
+  const defRes = assertBillingRuntimeEnv("new_checkout", makeEnv({}));
+  assert.equal(defRes.ok, false);
+  if (!defRes.ok) {
+    assert.equal(defRes.status, 503);
+    assert.equal(defRes.errorCode, "LIVE_PAYMENTS_DISABLED");
+  }
+
+  // 2. Production with RAZORPAY_TEST_MODE_ENABLED=true -> 403 TEST_PAYMENTS_BLOCKED_IN_PRODUCTION (even if live also true!)
+  for (const liveFlag of ["false", "true"]) {
+    const r = assertBillingRuntimeEnv(
+      "new_checkout",
+      makeEnv({
+        BILLING_ENVIRONMENT: "production",
+        RAZORPAY_TEST_MODE_ENABLED: "true",
+        RAZORPAY_LIVE_MODE_ENABLED: liveFlag,
+      }),
+    );
+    assert.equal(r.ok, false);
+    if (!r.ok) {
+      assert.equal(r.status, 403);
+      assert.equal(r.errorCode, "TEST_PAYMENTS_BLOCKED_IN_PRODUCTION");
+    }
+  }
+
+  // 3. Staging with RAZORPAY_LIVE_MODE_ENABLED=true -> 403 LIVE_PAYMENTS_FORBIDDEN (even if test also true!)
+  for (const testFlag of ["false", "true"]) {
+    const r = assertBillingRuntimeEnv(
+      "new_checkout",
+      makeEnv({
+        BILLING_ENVIRONMENT: "staging",
+        RAZORPAY_LIVE_MODE_ENABLED: "true",
+        RAZORPAY_TEST_MODE_ENABLED: testFlag,
+      }),
+    );
+    assert.equal(r.ok, false);
+    if (!r.ok) {
+      assert.equal(r.status, 403);
+      assert.equal(r.errorCode, "LIVE_PAYMENTS_FORBIDDEN");
+    }
+  }
+
+  // 4. Production live enabled + emergency kill switch ON:
+  //    blocks new_checkout (503 BILLING_CHECKOUT_PAUSED) while ALLOWING lifecycle & webhook!
+  const prodPausedEnv = makeEnv({
+    BILLING_ENVIRONMENT: "production",
+    RAZORPAY_LIVE_MODE_ENABLED: "true",
+    RAZORPAY_TEST_MODE_ENABLED: "false",
+    BILLING_EMERGENCY_KILL_SWITCH: "true",
+  });
+  const chkBlocked = assertBillingRuntimeEnv("new_checkout", prodPausedEnv);
+  assert.equal(chkBlocked.ok, false);
+  if (!chkBlocked.ok) {
+    assert.equal(chkBlocked.status, 503);
+    assert.equal(chkBlocked.errorCode, "BILLING_CHECKOUT_PAUSED");
+  }
+  const lifeOk = assertBillingRuntimeEnv("lifecycle", prodPausedEnv);
+  assert.equal(lifeOk.ok, true);
+  if (lifeOk.ok) {
+    assert.equal(lifeOk.mode, "live");
+    assert.equal(lifeOk.isTestMode, false);
+  }
+  const hookOk = assertBillingRuntimeEnv("webhook", prodPausedEnv);
+  assert.equal(hookOk.ok, true);
+
+  // 5. Staging test enabled + emergency kill switch ON: same selective pause!
+  const stgPausedEnv = makeEnv({
+    BILLING_ENVIRONMENT: "staging",
+    RAZORPAY_TEST_MODE_ENABLED: "true",
+    BILLING_EMERGENCY_KILL_SWITCH: "true",
+  });
+  const stgChk = assertBillingRuntimeEnv("new_checkout", stgPausedEnv);
+  assert.equal(stgChk.ok, false);
+  if (!stgChk.ok) assert.equal(stgChk.errorCode, "BILLING_CHECKOUT_PAUSED");
+  assert.equal(assertBillingRuntimeEnv("lifecycle", stgPausedEnv).ok, true);
+  assert.equal(assertBillingRuntimeEnv("webhook", stgPausedEnv).ok, true);
+});
+
+test("Phase 6D assertRazorpayKeyForMode and credential/plan resolvers strictly segregate live vs test", () => {
+  const liveOk = assertRazorpayKeyForMode("rzp_live_MockProdKey1234", "live");
+  assert.equal(liveOk.ok, true);
+  if (liveOk.ok) {
+    assert.equal(liveOk.mode, "live");
+    assert.equal(liveOk.keyId, "rzp_live_MockProdKey1234");
+  }
+
+  // Test key in live mode -> 403 TEST_KEY_FORBIDDEN_IN_PRODUCTION
+  const testInLive = assertRazorpayKeyForMode("rzp_test_1DP5mmOlF5G5ag", "live");
+  assert.equal(testInLive.ok, false);
+  if (!testInLive.ok) {
+    assert.equal(testInLive.status, 403);
+    assert.equal(testInLive.errorCode, "TEST_KEY_FORBIDDEN_IN_PRODUCTION");
+  }
+
+  // Live key in test mode -> 403 LIVE_PAYMENTS_FORBIDDEN
+  const liveInTest = assertRazorpayKeyForMode("rzp_live_MockProdKey1234", "test");
+  assert.equal(liveInTest.ok, false);
+  if (!liveInTest.ok) {
+    assert.equal(liveInTest.status, 403);
+    assert.equal(liveInTest.errorCode, "LIVE_PAYMENTS_FORBIDDEN");
+  }
+
+  // Segregated credential & plan resolvers never leak test values into live or vice versa
+  const env = makeEnv({
+    RAZORPAY_LIVE_KEY_ID: "rzp_live_MockProdKey1234",
+    RAZORPAY_LIVE_KEY_SECRET: "live_secret_mock_value_1234",
+    RAZORPAY_LIVE_WEBHOOK_SECRET: "live_whsec_mock_value_1234",
+    RAZORPAY_TEST_KEY_ID: "rzp_test_1DP5mmOlF5G5ag",
+    RAZORPAY_TEST_KEY_SECRET: "test_secret_mock_value_1234",
+    RAZORPAY_TEST_WEBHOOK_SECRET: "test_whsec_mock_value_1234",
+    RAZORPAY_LIVE_PLAN_ID_PRO: "plan_livepro99999",
+    RAZORPAY_TEST_PLAN_ID_PRO: "plan_testpro11111",
+  });
+  const liveCreds = resolveRazorpayCredentialsForMode("live", env);
+  assert.equal(liveCreds.keyId, "rzp_live_MockProdKey1234");
+  assert.equal(liveCreds.webhookSecret, "live_whsec_mock_value_1234");
+  const testCreds = resolveRazorpayCredentialsForMode("test", env);
+  assert.equal(testCreds.keyId, "rzp_test_1DP5mmOlF5G5ag");
+  assert.equal(testCreds.webhookSecret, "test_whsec_mock_value_1234");
+
+  assert.equal(resolveRazorpayPlanIdForMode("PRO", "live", "plan_dbtest", "plan_dblive", env), "plan_livepro99999");
+  assert.equal(resolveRazorpayPlanIdForMode("PRO", "test", "plan_dbtest", "plan_dblive", env), "plan_testpro11111");
+  assert.equal(resolveRazorpayPlanIdForMode("PRO", "live", "plan_dbtest", "plan_dblive", makeEnv({})), "plan_dblive");
+  assert.equal(resolveRazorpayPlanIdForMode("PRO", "test", "plan_dbtest", "plan_dblive", makeEnv({})), "plan_dbtest");
+});
+
+test("Phase 6D verifyRazorpayRefundWithApi & verifyRazorpayDisputeWithApi verify live API, reject tampering, and surface retryable 503", async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith("/refunds/rfnd_ok000001")) {
+      return new Response(
+        JSON.stringify({
+          id: "rfnd_ok000001",
+          payment_id: "pay_ok000001",
+          amount: 10000,
+          currency: "INR",
+          status: "processed",
+          speed_requested: "normal",
+          speed_processed: "normal",
+          acquirer_data: { arn: "ARN998877" },
+          created_at: 1796985600,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.endsWith("/refunds/rfnd_outage01")) {
+      return new Response(JSON.stringify({ error: { description: "Gateway busy" } }), { status: 503 });
+    }
+    if (url.endsWith("/disputes/disp_ok000001")) {
+      return new Response(
+        JSON.stringify({
+          id: "disp_ok000001",
+          payment_id: "pay_ok000001",
+          amount: 29900,
+          amount_deducted: 29900,
+          currency: "INR",
+          status: "lost",
+          phase: "chargeback",
+          reason_code: "fraudulent",
+          respond_by: 1797072000,
+          created_at: 1796985600,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.endsWith("/disputes/disp_outage01")) {
+      return new Response(JSON.stringify({ error: { description: "Gateway timeout" } }), { status: 502 });
+    }
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    // 1. Valid live-mode refund verification
+    const rfOk = await verifyRazorpayRefundWithApi(
+      "rzp_live_MockProdKey1234",
+      "live_secret_123456",
+      "rfnd_ok000001",
+      "pay_ok000001",
+      "live",
+    );
+    assert.equal(rfOk.ok, true);
+    if (rfOk.ok) {
+      assert.equal(rfOk.status, "PROCESSED");
+      assert.equal(rfOk.amountMinor, 10000);
+      assert.equal(rfOk.acquirerArn, "ARN998877");
+    }
+
+    // 2. Payment ID mismatch rejected
+    const rfBadPay = await verifyRazorpayRefundWithApi(
+      "rzp_live_MockProdKey1234",
+      "live_secret_123456",
+      "rfnd_ok000001",
+      "pay_spoofed999",
+      "live",
+    );
+    assert.equal(rfBadPay.ok, false);
+    if (!rfBadPay.ok) assert.equal(rfBadPay.errorCode, "REFUND_PAYMENT_MISMATCH");
+
+    // 3. Cross-mode key rejected before network call
+    const rfWrongKey = await verifyRazorpayRefundWithApi(
+      "rzp_test_1DP5mmOlF5G5ag",
+      "test_secret_123456",
+      "rfnd_ok000001",
+      "pay_ok000001",
+      "live",
+    );
+    assert.equal(rfWrongKey.ok, false);
+    if (!rfWrongKey.ok) assert.equal(rfWrongKey.errorCode, "TEST_KEY_FORBIDDEN_IN_PRODUCTION");
+
+    // 4. Transient 503 returns retryable: true
+    const rfRetry = await verifyRazorpayRefundWithApi(
+      "rzp_live_MockProdKey1234",
+      "live_secret_123456",
+      "rfnd_outage01",
+      null,
+      "live",
+    );
+    assert.equal(rfRetry.ok, false);
+    if (!rfRetry.ok) {
+      assert.equal(rfRetry.retryable, true);
+      assert.equal(rfRetry.status, 503);
+    }
+
+    // 5. Valid live-mode dispute verification
+    const dpOk = await verifyRazorpayDisputeWithApi(
+      "rzp_live_MockProdKey1234",
+      "live_secret_123456",
+      "disp_ok000001",
+      "pay_ok000001",
+      "live",
+    );
+    assert.equal(dpOk.ok, true);
+    if (dpOk.ok) {
+      assert.equal(dpOk.status, "LOST");
+      assert.equal(dpOk.amountDeductedMinor, 29900);
+      assert.equal(dpOk.phase, "chargeback");
+      assert.equal(dpOk.reasonCode, "fraudulent");
+    }
+
+    // 6. Dispute payment mismatch rejected & 502 returns retryable 503
+    const dpBad = await verifyRazorpayDisputeWithApi(
+      "rzp_live_MockProdKey1234",
+      "live_secret_123456",
+      "disp_ok000001",
+      "pay_other99999",
+      "live",
+    );
+    assert.equal(dpBad.ok, false);
+    if (!dpBad.ok) assert.equal(dpBad.errorCode, "DISPUTE_PAYMENT_MISMATCH");
+
+    const dpRetry = await verifyRazorpayDisputeWithApi(
+      "rzp_live_MockProdKey1234",
+      "live_secret_123456",
+      "disp_outage01",
+      null,
+      "live",
+    );
+    assert.equal(dpRetry.ok, false);
+    if (!dpRetry.ok) {
+      assert.equal(dpRetry.retryable, true);
+      assert.equal(dpRetry.status, 503);
     }
   } finally {
     globalThis.fetch = origFetch;

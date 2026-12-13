@@ -14,22 +14,32 @@
             </p>
         </div>
 
+{% if payments_live_mode_enabled %}
+        <div class="legal-draft-banner billing-live-banner" role="note">
+            <strong>TRANSPARENT INR SUBSCRIPTION BILLING:</strong>
+            Paid plans (Pro and Business) are billed monthly via Razorpay Standard Checkout in Indian Rupees (INR).
+            Existing Closed Beta accounts retain their complimentary PRO entitlement.
+        </div>
+{% else %}
         <div class="legal-draft-banner" role="note">
             <strong>CLOSED BETA — PAID PLANS COMING SOON:</strong>
             Digital Black Box is currently in invite-only Closed Beta. Paid plans (Pro and Business) are displayed for
             transparent planning only—no payment methods are collected and no charges occur during Closed Beta. Existing
             beta accounts retain complimentary beta access until an explicitly announced migration.
         </div>
+{% endif %}
 
         <div class="pub-card-grid-3 pricing-grid">
             {% for plan in plans %}
             <article class="pub-card pricing-card {% if plan.plan_code == 'PRO' %}pricing-card-featured{% endif %}">
                 <div class="pricing-card-head">
                     <span class="pub-card-code">TIER // {{ plan.plan_code }}</span>
-                    {% if plan.coming_soon_in_beta %}
+                    {% if plan.coming_soon_in_beta and not payments_live_mode_enabled %}
                     <span class="demo-pill">COMING SOON</span>
-                    {% else %}
+                    {% elif plan.plan_code == 'FREE' %}
                     <span class="pub-brand-tag">FREE TIER</span>
+                    {% else %}
+                    <span class="pub-brand-tag">PAID TIER</span>
                     {% endif %}
                 </div>
                 <h2 class="pricing-plan-name">{{ plan.display_name }}</h2>
@@ -57,12 +67,14 @@
                 </ul>
 
                 <div class="pricing-cta">
-                    {% if plan.coming_soon_in_beta %}
+                    {% if plan.coming_soon_in_beta and not payments_live_mode_enabled %}
                     <span class="pub-btn pricing-btn-disabled" aria-disabled="true">COMING SOON (CLOSED BETA)</span>
+                    {% elif plan.coming_soon_in_beta and payments_live_mode_enabled and not new_checkouts_allowed %}
+                    <span class="pub-btn pricing-btn-disabled" aria-disabled="true">CHECKOUTS TEMPORARILY PAUSED</span>
                     {% elif cloud_authenticated %}
-                    <a href="/cloud/billing" class="pub-btn pub-btn-cyan" style="width:100%;">VIEW IN BILLING CONSOLE</a>
+                    <a href="/cloud/billing" class="pub-btn pub-btn-cyan" style="width:100%;">MANAGE IN BILLING CONSOLE</a>
                     {% elif public_signup_enabled %}
-                    <a href="/auth/register" class="pub-btn pub-btn-primary" style="width:100%;">GET STARTED FREE</a>
+                    <a href="/auth/register" class="pub-btn pub-btn-primary" style="width:100%;">GET STARTED</a>
                     {% else %}
                     <a href="/auth/login" class="pub-btn pub-btn-primary" style="width:100%;">OPERATOR SIGN IN (CLOSED BETA)</a>
                     {% endif %}

@@ -34,12 +34,14 @@ from cloud.dashboard import (
 from cloud.payments import (
     build_upgrade_quote,
     format_billing_notification_for_ui,
+    format_payment_dispute_for_ui,
+    format_payment_refund_for_ui,
     format_payment_transaction_for_ui,
     is_valid_hex_sha256,
     is_valid_razorpay_payment_id,
     is_valid_razorpay_subscription_id,
     validate_paid_plan_code,
-    validate_razorpay_test_key_id,
+    validate_razorpay_key_id,
 )
 from cloud.reconstruction import (
     build_cloud_incident_reconstruction,
@@ -300,10 +302,14 @@ def create_cloud_blueprint() -> Blueprint:
     @bp.route("/pricing", methods=["GET"])
     def public_pricing_page():
         catalog = load_plan_catalog()
+        cfg = _get_client().config
         return render_template(
             "public_pricing.html",
             active_public_nav="pricing",
             plans=ordered_plans(catalog),
+            payment_mode=cfg.payment_mode,
+            payments_live_mode_enabled=bool(cfg.payment_mode == "live"),
+            new_checkouts_allowed=bool(cfg.new_checkouts_allowed),
         )
 
     # ------------------------------------------------------------------
@@ -779,21 +785,90 @@ def create_cloud_blueprint() -> Blueprint:
         )
         return entitlement, catalog
 
+    def _check_billing_runtime_gate(
+        cfg: CloudConfig, operation: str = "lifecycle"
+    ) -> Optional[Tuple[Response, int]]:
+        """
+        Phase 6D centralized fail-closed dual-mode + emergency kill-switch guard.
+        - production: permanently rejects test mode; live mode requires explicit RAZORPAY_LIVE_MODE_ENABLED=true.
+        - staging/development: permanently rejects live mode; test mode requires explicit RAZORPAY_TEST_MODE_ENABLED=true.
+        - emergency kill switch blocks ONLY `new_checkout` while preserving verify/failure/cancel/reconcile.
+        """
+        if cfg.billing_environment == "production":
+            if cfg._test_mode_requested_in_production:
+                return (
+                    jsonify(
+                        {
+                            "error": "Test-mode payments are permanently blocked in production environments.",
+                            "error_code": "TEST_PAYMENTS_BLOCKED_IN_PRODUCTION",
+                        }
+                    ),
+                    403,
+                )
+            if not cfg.razorpay_live_mode_enabled:
+                return (
+                    jsonify(
+                        {
+                            "error": "Live Razorpay payments are currently disabled in production.",
+                            "error_code": "LIVE_PAYMENTS_DISABLED",
+                        }
+                    ),
+                    503,
+                )
+        else:
+            if cfg._live_mode_requested_outside_production:
+                return (
+                    jsonify(
+                        {
+                            "error": "Live Razorpay payments are permanently blocked in staging and development environments.",
+                            "error_code": "LIVE_PAYMENTS_BLOCKED_OUTSIDE_PRODUCTION",
+                        }
+                    ),
+                    403,
+                )
+            if not cfg.razorpay_test_mode_enabled:
+                return (
+                    jsonify(
+                        {
+                            "error": "Razorpay test-mode payments are disabled in this environment.",
+                            "error_code": "PAYMENTS_DISABLED",
+                        }
+                    ),
+                    503,
+                )
+        if operation == "new_checkout" and cfg.billing_emergency_kill_switch:
+            return (
+                jsonify(
+                    {
+                        "error": (
+                            "New subscription purchases are temporarily paused by the operator. "
+                            "Existing subscription management, cancellations, renewals, and reconciliation remain operational."
+                        ),
+                        "error_code": "BILLING_CHECKOUT_PAUSED",
+                    }
+                ),
+                503,
+            )
+        return None
+
     @bp.route("/cloud/billing", methods=["GET"])
     @cloud_login_required(api=False)
     def cloud_billing_page():
         auth_session = get_valid_cloud_session()
         assert auth_session is not None
+        cfg = _get_client().config
         return render_template(
             "cloud_billing.html",
             user=auth_session["user"],
             active_nav="billing",
             page_title="Billing & Plan",
             plans=ordered_plans(load_plan_catalog()),
-            razorpay_test_mode_enabled=bool(
-                _get_client().config.razorpay_test_mode_enabled
-                and _get_client().config.billing_environment != "production"
-            ),
+            payment_mode=cfg.payment_mode,
+            razorpay_test_mode_enabled=bool(cfg.payment_mode == "test"),
+            razorpay_live_mode_enabled=bool(cfg.payment_mode == "live"),
+            payments_active=bool(cfg.payments_active),
+            new_checkouts_allowed=bool(cfg.new_checkouts_allowed),
+            billing_emergency_kill_switch=bool(cfg.billing_emergency_kill_switch),
         )
 
     @bp.route("/api/cloud/billing", methods=["GET"])
@@ -804,16 +879,18 @@ def create_cloud_blueprint() -> Blueprint:
         token = auth_session["access_token"]
         user_id = auth_session["user"]["id"]
         client = _get_client()
+        cfg = client.config
         try:
             devices = client.list_devices(token)
             entitlement, catalog = _resolve_account_entitlements(token, user_id, devices=devices)
-            rzp_test_enabled = bool(
-                client.config.razorpay_test_mode_enabled
-                and client.config.billing_environment != "production"
-            )
-            # Best-effort lazy reconciliation when overdue or in active retry state (rate-limited)
+            payment_mode = cfg.payment_mode
+            rzp_live_enabled = payment_mode == "live"
+            rzp_test_enabled = payment_mode == "test"
+            payments_active = cfg.payments_active
+            # Best-effort lazy reconciliation when overdue or in active retry state (rate-limited;
+            # remains active even if emergency checkout kill switch is engaged)
             sub_info = entitlement.get("subscription") or {}
-            if rzp_test_enabled and sub_info.get("needs_reconciliation"):
+            if payments_active and sub_info.get("needs_reconciliation"):
                 allowed_rec, _ = _check_rate_limit(
                     "billing_auto_reconcile", limit=1, window_seconds=300, subject=user_id
                 )
@@ -828,34 +905,59 @@ def create_cloud_blueprint() -> Blueprint:
             audit_logs = client.list_subscription_audit_logs(token, limit=15)
             raw_txs = client.list_payment_transactions(token, limit=25)
             payment_transactions = [format_payment_transaction_for_ui(tx) for tx in raw_txs]
+            raw_refunds = client.list_payment_refunds(token, limit=30)
+            payment_refunds = [format_payment_refund_for_ui(r) for r in raw_refunds]
+            raw_disputes = client.list_payment_disputes(token, limit=30)
+            payment_disputes = [format_payment_dispute_for_ui(d) for d in raw_disputes]
             raw_notifs = client.list_billing_notifications(token, limit=20)
             notifications = [format_billing_notification_for_ui(n) for n in raw_notifs]
             unread_notif_count = sum(1 for n in notifications if not n.get("is_read"))
             cur_plan = catalog.get(entitlement["plan_code"], catalog["FREE"])
             capacity_est = estimate_plan_storage_and_capacity(cur_plan)
             upgrade_quote = (
-                build_upgrade_quote(entitlement, catalog)
+                build_upgrade_quote(entitlement, catalog, payment_mode=payment_mode)
                 if entitlement.get("plan_code") != "BUSINESS"
                 else None
             )
+            if rzp_live_enabled:
+                provider_label = "RAZORPAY_LIVE"
+                notice_text = (
+                    "Razorpay Live Billing active (INR) — new purchases are currently paused by operator kill switch; existing subscription management remains active."
+                    if cfg.billing_emergency_kill_switch
+                    else "Razorpay Live Billing active (INR). Subscriptions activate strictly after server-side HMAC signature and captured payment verification."
+                )
+            elif rzp_test_enabled:
+                provider_label = "RAZORPAY_TEST"
+                notice_text = (
+                    "Razorpay Test Mode active — new test checkouts paused by emergency kill switch; existing lifecycle tools remain active."
+                    if cfg.billing_emergency_kill_switch
+                    else "Razorpay Test Mode active — test payments only, zero real money charged. Existing BETA_GRANDFATHERED PRO access is preserved."
+                )
+            else:
+                provider_label = "DISABLED"
+                notice_text = "Closed Beta — Mock billing preview only. No payment methods are stored and no charges are collected."
+
             return jsonify(
                 {
-                    "is_mock_billing": not rzp_test_enabled,
-                    "billing_environment": client.config.billing_environment,
-                    "payments_enabled": False,  # Real live payments remain disabled
+                    "is_mock_billing": not payments_active,
+                    "billing_environment": cfg.billing_environment,
+                    "payment_mode": payment_mode,
+                    "payments_enabled": rzp_live_enabled,
+                    "payments_live_mode_enabled": rzp_live_enabled,
                     "payments_test_mode_enabled": rzp_test_enabled,
-                    "payment_provider": "RAZORPAY_TEST" if rzp_test_enabled else "DISABLED",
+                    "payments_active": payments_active,
+                    "new_checkouts_allowed": cfg.new_checkouts_allowed,
+                    "emergency_checkout_kill_switch": bool(cfg.billing_emergency_kill_switch),
+                    "payment_provider": provider_label,
                     "beta_complimentary_protected": bool(entitlement.get("beta_grandfathered")),
-                    "mock_notice": (
-                        "Razorpay Test Mode active — test payments only, zero real money charged. Existing BETA_GRANDFATHERED PRO access is preserved."
-                        if rzp_test_enabled
-                        else "Closed Beta — Mock billing preview only. No payment methods are stored and no charges are collected."
-                    ),
+                    "mock_notice": notice_text,
                     "entitlement": entitlement,
                     "plans": ordered_plans(catalog),
                     "capacity_estimate": capacity_est,
                     "upgrade_quote": upgrade_quote,
                     "payment_transactions": payment_transactions,
+                    "payment_refunds": payment_refunds,
+                    "payment_disputes": payment_disputes,
                     "notifications": notifications,
                     "unread_notification_count": unread_notif_count,
                     "mock_invoices": [],
@@ -873,26 +975,9 @@ def create_cloud_blueprint() -> Blueprint:
         auth_session = get_valid_cloud_session()
         assert auth_session is not None
         client = _get_client()
-        if client.config.billing_environment == "production":
-            return (
-                jsonify(
-                    {
-                        "error": "Test-mode payments are blocked in production environments.",
-                        "error_code": "TEST_PAYMENTS_BLOCKED_IN_PRODUCTION",
-                    }
-                ),
-                403,
-            )
-        if not client.config.razorpay_test_mode_enabled:
-            return (
-                jsonify(
-                    {
-                        "error": "Razorpay test-mode checkout is disabled in this environment.",
-                        "error_code": "PAYMENTS_DISABLED",
-                    }
-                ),
-                503,
-            )
+        gate_err = _check_billing_runtime_gate(client.config, operation="new_checkout")
+        if gate_err is not None:
+            return gate_err
         user_id = auth_session["user"]["id"]
         allowed, retry_after = _check_rate_limit(
             "billing_checkout_create", limit=10, window_seconds=60, subject=user_id
@@ -911,6 +996,7 @@ def create_cloud_blueprint() -> Blueprint:
             return jsonify({"error": str(exc), "error_code": "INVALID_PLAN_CODE"}), 400
 
         token = auth_session["access_token"]
+        expected_mode = client.config.payment_mode
         try:
             entitlement, _ = _resolve_account_entitlements(token, user_id)
             if entitlement.get("beta_grandfathered") and plan_code == "PRO":
@@ -925,13 +1011,18 @@ def create_cloud_blueprint() -> Blueprint:
                 )
             checkout = client.create_razorpay_subscription(token, plan_code)
             try:
-                validate_razorpay_test_key_id(str(checkout.get("key_id") or ""))
+                validate_razorpay_key_id(str(checkout.get("key_id") or ""), expected_mode=expected_mode)
             except ValueError as key_exc:
+                err_code = (
+                    "TEST_KEY_FORBIDDEN_IN_PRODUCTION"
+                    if expected_mode == "live"
+                    else "LIVE_PAYMENTS_FORBIDDEN"
+                )
                 return (
                     jsonify(
                         {
                             "error": str(key_exc),
-                            "error_code": "LIVE_PAYMENTS_FORBIDDEN",
+                            "error_code": err_code,
                         }
                     ),
                     403,
@@ -951,26 +1042,9 @@ def create_cloud_blueprint() -> Blueprint:
         auth_session = get_valid_cloud_session()
         assert auth_session is not None
         client = _get_client()
-        if client.config.billing_environment == "production":
-            return (
-                jsonify(
-                    {
-                        "error": "Test-mode payment verification is blocked in production environments.",
-                        "error_code": "TEST_PAYMENTS_BLOCKED_IN_PRODUCTION",
-                    }
-                ),
-                403,
-            )
-        if not client.config.razorpay_test_mode_enabled:
-            return (
-                jsonify(
-                    {
-                        "error": "Razorpay test-mode verification is disabled in this environment.",
-                        "error_code": "PAYMENTS_DISABLED",
-                    }
-                ),
-                503,
-            )
+        gate_err = _check_billing_runtime_gate(client.config, operation="lifecycle")
+        if gate_err is not None:
+            return gate_err
         user_id = auth_session["user"]["id"]
         allowed, retry_after = _check_rate_limit(
             "billing_checkout_verify", limit=15, window_seconds=60, subject=user_id
@@ -1022,26 +1096,9 @@ def create_cloud_blueprint() -> Blueprint:
         auth_session = get_valid_cloud_session()
         assert auth_session is not None
         client = _get_client()
-        if client.config.billing_environment == "production":
-            return (
-                jsonify(
-                    {
-                        "error": "Test-mode payments are blocked in production environments.",
-                        "error_code": "TEST_PAYMENTS_BLOCKED_IN_PRODUCTION",
-                    }
-                ),
-                403,
-            )
-        if not client.config.razorpay_test_mode_enabled:
-            return (
-                jsonify(
-                    {
-                        "error": "Razorpay test-mode checkout is disabled in this environment.",
-                        "error_code": "PAYMENTS_DISABLED",
-                    }
-                ),
-                503,
-            )
+        gate_err = _check_billing_runtime_gate(client.config, operation="lifecycle")
+        if gate_err is not None:
+            return gate_err
         user_id = auth_session["user"]["id"]
         allowed, retry_after = _check_rate_limit(
             "billing_checkout_failure", limit=20, window_seconds=60, subject=user_id
@@ -1080,26 +1137,9 @@ def create_cloud_blueprint() -> Blueprint:
         auth_session = get_valid_cloud_session()
         assert auth_session is not None
         client = _get_client()
-        if client.config.billing_environment == "production":
-            return (
-                jsonify(
-                    {
-                        "error": "Test-mode subscription management is blocked in production environments.",
-                        "error_code": "TEST_PAYMENTS_BLOCKED_IN_PRODUCTION",
-                    }
-                ),
-                403,
-            )
-        if not client.config.razorpay_test_mode_enabled:
-            return (
-                jsonify(
-                    {
-                        "error": "Razorpay test-mode subscription management is disabled in this environment.",
-                        "error_code": "PAYMENTS_DISABLED",
-                    }
-                ),
-                503,
-            )
+        gate_err = _check_billing_runtime_gate(client.config, operation="lifecycle")
+        if gate_err is not None:
+            return gate_err
         user_id = auth_session["user"]["id"]
         allowed, retry_after = _check_rate_limit(
             "billing_subscription_cancel", limit=5, window_seconds=300, subject=user_id
@@ -1144,26 +1184,9 @@ def create_cloud_blueprint() -> Blueprint:
         auth_session = get_valid_cloud_session()
         assert auth_session is not None
         client = _get_client()
-        if client.config.billing_environment == "production":
-            return (
-                jsonify(
-                    {
-                        "error": "Test-mode reconciliation is blocked in production environments.",
-                        "error_code": "TEST_PAYMENTS_BLOCKED_IN_PRODUCTION",
-                    }
-                ),
-                403,
-            )
-        if not client.config.razorpay_test_mode_enabled:
-            return (
-                jsonify(
-                    {
-                        "error": "Razorpay test-mode reconciliation is disabled in this environment.",
-                        "error_code": "PAYMENTS_DISABLED",
-                    }
-                ),
-                503,
-            )
+        gate_err = _check_billing_runtime_gate(client.config, operation="lifecycle")
+        if gate_err is not None:
+            return gate_err
         user_id = auth_session["user"]["id"]
         allowed, retry_after = _check_rate_limit(
             "billing_subscription_reconcile", limit=6, window_seconds=300, subject=user_id
@@ -1233,7 +1256,13 @@ def create_cloud_blueprint() -> Blueprint:
             entitlement, catalog = _resolve_account_entitlements(
                 auth_session["access_token"], user_id
             )
-            return jsonify(build_upgrade_quote(entitlement, catalog)), 200
+            return jsonify(
+                build_upgrade_quote(
+                    entitlement,
+                    catalog,
+                    payment_mode=_get_client().config.payment_mode,
+                )
+            ), 200
         except SupabaseError as exc:
             return jsonify({"error": exc.message}), exc.status_code
 

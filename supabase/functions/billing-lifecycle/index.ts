@@ -15,19 +15,22 @@
 //   * Rejects `rzp_live_*` keys (`403 LIVE_PAYMENTS_FORBIDDEN`).
 
 import {
-  assertNonProductionTestBillingEnv,
-  assertRazorpayTestModeKey,
+  assertBillingRuntimeEnv,
+  assertRazorpayKeyForMode,
   cancelRazorpaySubscription,
+  razorpayApiRequest,
   epochSecondsToIsoOrNull,
   fetchRazorpaySubscriptionAndInvoices,
   isValidRazorpayInvoiceId,
   isValidRazorpayPaymentId,
   isValidRazorpayPlanId,
   isValidRazorpaySubscriptionId,
-  resolveRazorpayPlanId,
+  resolveRazorpayCredentialsForMode,
+  resolveRazorpayPlanIdForMode,
   sanitizeRazorpayHostedUrl,
   verifyCapturedSubscriptionChargeWithRazorpay,
 } from "../_shared/razorpay.ts";
+import { checkBillingDatabaseMode, cancelVerifiedSuperseded, providerSubscriptionMatches } from "../_shared/billing_guard.ts";
 import { jsonResponse, readBoundedJson } from "../_shared/security.ts";
 import {
   initAdminContext,
@@ -40,8 +43,8 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ error: "Method not allowed." }, 405);
   }
 
-  // 1. Fail-closed Production & Test-Mode Billing Gate
-  const envCheck = assertNonProductionTestBillingEnv();
+  // 1. Fail-closed Dual-Mode Lifecycle Gate (NEVER blocked by emergency checkout kill switch!)
+  const envCheck = assertBillingRuntimeEnv("lifecycle");
   if (!envCheck.ok) {
     return jsonResponse({ error: envCheck.error, error_code: envCheck.errorCode }, envCheck.status);
   }
@@ -59,18 +62,23 @@ Deno.serve(async (req: Request) => {
   }
   const userId = authResult.userId;
 
-  // 3. Validate Razorpay Test-Mode credentials
-  const keyCheck = assertRazorpayTestModeKey(Deno.env.get("RAZORPAY_KEY_ID"));
+  // 3. Validate Razorpay credentials strictly for active billing mode
+  const { keyId: razorpayKeyId, keySecret: razorpayKeySecret } = resolveRazorpayCredentialsForMode(
+    envCheck.mode,
+  );
+  const keyCheck = assertRazorpayKeyForMode(razorpayKeyId, envCheck.mode);
   if (!keyCheck.ok) {
     return jsonResponse({ error: keyCheck.error, error_code: keyCheck.errorCode }, keyCheck.status);
   }
-  const razorpayKeySecret = normalizeEnvSecret(Deno.env.get("RAZORPAY_KEY_SECRET"));
   if (!razorpayKeySecret || razorpayKeySecret.length < 12) {
     return jsonResponse(
-      { error: "Razorpay test-mode secret is not configured.", error_code: "PAYMENTS_NOT_CONFIGURED" },
+      { error: `Razorpay ${envCheck.mode}-mode secret is not configured.`, error_code: "PAYMENTS_NOT_CONFIGURED" },
       503,
     );
   }
+
+  const dbGate = await checkBillingDatabaseMode(admin, envCheck.mode);
+  if (!dbGate.ok) return jsonResponse({ error: dbGate.error, error_code: dbGate.errorCode }, dbGate.status);
 
   const parsed = await readBoundedJson(req, 16_384);
   if (!parsed.ok) {
@@ -96,7 +104,7 @@ Deno.serve(async (req: Request) => {
     const { data: subRow, error: subErr } = await admin
       .from("user_subscriptions")
       .select(
-        "owner_id, plan_code, status, beta_grandfathered, billing_provider, external_subscription_id, provider_status, current_period_end, cancel_at_period_end, downgrade_target_plan_code",
+        "owner_id, plan_code, status, beta_grandfathered, billing_provider, is_test_subscription, external_subscription_id, provider_status, current_period_end, cancel_at_period_end, downgrade_target_plan_code",
       )
       .eq("owner_id", userId)
       .maybeSingle();
@@ -129,6 +137,9 @@ Deno.serve(async (req: Request) => {
       );
     }
 
+    if (subRow.is_test_subscription !== envCheck.isTestMode) {
+      return jsonResponse({ error: "Subscription billing mode mismatch.", error_code: "SUBSCRIPTION_ENVIRONMENT_MISMATCH" }, 409);
+    }
     if (subRow.cancel_at_period_end) {
       return jsonResponse(
         {
@@ -152,11 +163,16 @@ Deno.serve(async (req: Request) => {
     const provStatusUpper = String(subRow.provider_status || "ACTIVE").trim().toUpperCase();
     const cancelAtCycleEnd = !(subRow.status === "PAST_DUE" || provStatusUpper === "PENDING" || provStatusUpper === "HALTED");
 
+    const remote = await razorpayApiRequest("GET", `/subscriptions/${encodeURIComponent(extSubId)}`, keyCheck.keyId, razorpayKeySecret, undefined, envCheck.mode);
+    if (!remote.ok || !providerSubscriptionMatches(remote.data, extSubId, userId)) {
+      return jsonResponse({ error: "Provider subscription ownership could not be verified.", error_code: "SUBSCRIPTION_VERIFICATION_FAILED" }, remote.ok ? 409 : 503);
+    }
     const cancelRes = await cancelRazorpaySubscription(
       keyCheck.keyId,
       razorpayKeySecret,
       extSubId,
       cancelAtCycleEnd,
+      envCheck.mode,
     );
     if (!cancelRes.ok) {
       return jsonResponse(
@@ -177,6 +193,7 @@ Deno.serve(async (req: Request) => {
           cancel_at_cycle_end_requested: cancelAtCycleEnd,
           provider_already_canceled: cancelRes.alreadyCanceled,
           reason: String(body.reason || "").trim().slice(0, 200),
+          billing_mode: envCheck.mode,
         },
       },
     );
@@ -224,38 +241,36 @@ Deno.serve(async (req: Request) => {
   if (action === "reconcile_subscription") {
     const actionsTaken: string[] = [];
 
-    const { data: subRow } = await admin
+    const { data: subRow, error: subErr } = await admin
       .from("user_subscriptions")
       .select(
-        "owner_id, plan_code, status, beta_grandfathered, billing_provider, external_subscription_id, provider_status, current_period_start, current_period_end, next_billing_at, cancel_at_period_end, superseded_subscription_id, superseded_cancel_status",
+        "owner_id, plan_code, status, beta_grandfathered, billing_provider, is_test_subscription, external_subscription_id, provider_status, current_period_start, current_period_end, next_billing_at, cancel_at_period_end, superseded_subscription_id, superseded_cancel_status",
       )
       .eq("owner_id", userId)
       .maybeSingle();
 
+    if (subErr) return jsonResponse({ error: "Subscription lookup failed." }, 503);
     if (!subRow) {
       return jsonResponse({ reconciled: true, actions_taken: ["no_subscription_row"] }, 200);
     }
 
+    if (subRow.billing_provider === "RAZORPAY" && subRow.is_test_subscription !== envCheck.isTestMode) {
+      return jsonResponse({ error: "Subscription billing mode mismatch.", error_code: "SUBSCRIPTION_ENVIRONMENT_MISMATCH" }, 409);
+    }
     // 2A. Retry any pending superseded-subscription cancellation (prevents double billing after 5xx!)
     const supId = String(subRow.superseded_subscription_id || "").trim();
     if (
       isValidRazorpaySubscriptionId(supId) &&
       (subRow.superseded_cancel_status === "PENDING" || subRow.superseded_cancel_status === "RETRY_PENDING")
     ) {
-      const supCancel = await cancelRazorpaySubscription(keyCheck.keyId, razorpayKeySecret, supId, false);
-      await admin.rpc("mark_superseded_subscription_canceled", {
-        p_owner_id: userId,
-        p_superseded_subscription_id: supId,
-        p_canceled: supCancel.ok,
-        p_note: supCancel.ok ? "Canceled via reconciliation retry" : supCancel.error,
-      });
+      const supCancel = await cancelVerifiedSuperseded(admin, keyCheck.keyId, razorpayKeySecret, userId, supId, envCheck.mode);
       actionsTaken.push(supCancel.ok ? "superseded_subscription_canceled" : "superseded_cancel_retry_deferred");
     }
 
     // 2B. Poll live Razorpay subscription & invoices when a RAZORPAY subscription is bound
     const extSubId = String(subRow.external_subscription_id || "").trim();
     if (subRow.billing_provider === "RAZORPAY" && isValidRazorpaySubscriptionId(extSubId)) {
-      const fetched = await fetchRazorpaySubscriptionAndInvoices(keyCheck.keyId, razorpayKeySecret, extSubId);
+      const fetched = await fetchRazorpaySubscriptionAndInvoices(keyCheck.keyId, razorpayKeySecret, extSubId, envCheck.mode);
       if (!fetched.ok) {
         return jsonResponse(
           { error: fetched.error, error_code: fetched.errorCode, actions_taken: actionsTaken },
@@ -264,6 +279,9 @@ Deno.serve(async (req: Request) => {
       }
 
       const rzpSub = fetched.subscription;
+      if (!providerSubscriptionMatches(rzpSub, extSubId, userId)) {
+        return jsonResponse({ error: "Provider subscription ownership mismatch.", error_code: "SUBSCRIPTION_IDENTITY_MISMATCH" }, 409);
+      }
       const rzpInvoices = [...fetched.invoices].sort(
         (a, b) => Number(a.paid_at || a.created_at || 0) - Number(b.paid_at || b.created_at || 0),
       );
@@ -272,13 +290,18 @@ Deno.serve(async (req: Request) => {
       // Recover any missed `paid` invoice with a captured payment!
       const { data: planRow } = await admin
         .from("subscription_plans")
-        .select("plan_code, price_monthly_minor, razorpay_test_plan_id, is_active")
+        .select("plan_code, price_monthly_minor, razorpay_test_plan_id, razorpay_live_plan_id, is_active")
         .eq("plan_code", subRow.plan_code)
         .eq("is_active", true)
         .maybeSingle();
 
       const expectedRzpPlanId = planRow
-        ? resolveRazorpayPlanId(String(subRow.plan_code), planRow.razorpay_test_plan_id)
+        ? resolveRazorpayPlanIdForMode(
+            String(subRow.plan_code),
+            envCheck.mode,
+            planRow.razorpay_test_plan_id,
+            planRow.razorpay_live_plan_id,
+          )
         : "";
 
       let retryShortUrl: string | null = null;
@@ -300,13 +323,18 @@ Deno.serve(async (req: Request) => {
           Number(planRow.price_monthly_minor) > 0 &&
           isValidRazorpayPlanId(expectedRzpPlanId)
         ) {
-          const { data: existingCap } = await admin
+          const { data: existingCap, error: existingErr } = await admin
             .from("payment_transactions")
             .select("id")
             .eq("provider_payment_id", payId)
-            .eq("status", "CAPTURED")
+            .eq("owner_id", userId)
+            .eq("provider_subscription_id", extSubId)
+            .eq("billing_provider", "RAZORPAY")
+            .eq("is_test_mode", envCheck.isTestMode)
+            .in("status", ["CAPTURED", "PARTIALLY_REFUNDED", "REFUNDED", "DISPUTED"])
             .maybeSingle();
 
+          if (existingErr) return jsonResponse({ error: "Payment lookup failed." }, 503);
           if (!existingCap) {
             const chargeCheck = await verifyCapturedSubscriptionChargeWithRazorpay(
               keyCheck.keyId,
@@ -320,6 +348,7 @@ Deno.serve(async (req: Request) => {
                 expectedOwnerId: userId,
                 expectedPlanCode: String(subRow.plan_code),
                 allowCompletedSubscription: true,
+                expectedMode: envCheck.mode,
               },
             );
             if (!chargeCheck.ok && chargeCheck.retryable) {
@@ -328,7 +357,7 @@ Deno.serve(async (req: Request) => {
               continue;
             }
             if (chargeCheck.ok) {
-              await admin.rpc("apply_razorpay_verified_charge_v2", {
+              const { data: recoveryRows, error: recoveryErr } = await admin.rpc("apply_razorpay_verified_charge_v2", {
                 p_owner_id: userId,
                 p_plan_code: String(subRow.plan_code),
                 p_provider_plan_id: chargeCheck.planId,
@@ -351,9 +380,30 @@ Deno.serve(async (req: Request) => {
                   reconciled_missed_webhook: true,
                   method: chargeCheck.method,
                   paid_count: chargeCheck.paidCount,
+                  billing_mode: envCheck.mode,
                 },
               });
-              actionsTaken.push(`recovered_paid_invoice:${invId}`);
+              if (
+                recoveryErr ||
+                !Array.isArray(recoveryRows) ||
+                recoveryRows.length !== 1
+              ) {
+                return jsonResponse(
+                  {
+                    error: "Verified payment could not be persisted.",
+                    error_code: "PAYMENT_RECOVERY_FAILED",
+                    retryable: true,
+                    actions_taken: actionsTaken,
+                  },
+                  503,
+                );
+              }
+
+              actionsTaken.push(
+                recoveryRows[0].already_processed
+                  ? `invoice_already_processed:${invId}`
+                  : `recovered_paid_invoice:${invId}`
+              );
             }
           }
         }
@@ -400,8 +450,8 @@ Deno.serve(async (req: Request) => {
         },
       );
 
-      if (syncErr) {
-        const msg = syncErr.message || "";
+      if (syncErr || !Array.isArray(syncRows) || syncRows.length !== 1) {
+        const msg = syncErr?.message || "";
         if (msg.includes("TEST_PAYMENTS_BLOCKED_IN_PRODUCTION")) {
           return jsonResponse(
             { error: "Test-mode payments are blocked in production.", error_code: "TEST_PAYMENTS_BLOCKED_IN_PRODUCTION" },
@@ -422,9 +472,10 @@ Deno.serve(async (req: Request) => {
     }
 
     // 2C. Run overdue expiry check even when no external subscription is bound
-    const { data: expRows } = await admin.rpc("expire_overdue_subscriptions", {
+    const { data: expRows, error: expErr } = await admin.rpc("expire_overdue_subscriptions", {
       p_owner_id: userId,
     });
+    if (expErr) return jsonResponse({ error: "Subscription expiry check failed." }, 503);
     if (Array.isArray(expRows) && expRows.length > 0) {
       actionsTaken.push("expired_overdue_subscription");
     }

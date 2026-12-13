@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from typing import Dict, Optional
 
@@ -73,6 +73,10 @@ class CloudConfig:
     billing_enforcement_mode: str = "beta_grandfather"
     billing_environment: str = ""
     razorpay_test_mode_enabled: bool = False
+    razorpay_live_mode_enabled: bool = False
+    billing_emergency_kill_switch: bool = False
+    _test_mode_requested_in_production: bool = field(default=False, init=False, repr=False)
+    _live_mode_requested_outside_production: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.supabase_url = (self.supabase_url or "").strip().rstrip("/")
@@ -109,11 +113,47 @@ class CloudConfig:
         if b_env not in ("production", "staging", "development"):
             b_env = "production"
         self.billing_environment = b_env
-        # Hard production guard: test-mode payments can NEVER activate in production!
+        self.billing_emergency_kill_switch = bool(self.billing_emergency_kill_switch)
+        # Phase 6D strict dual-mode isolation (fail-closed on cross-environment misconfiguration):
+        # - production: test mode is PERMANENTLY blocked; live mode requires explicit opt-in.
+        # - staging/development: live mode is PERMANENTLY blocked; test mode requires explicit opt-in.
         if self.billing_environment == "production":
+            self._test_mode_requested_in_production = bool(self.razorpay_test_mode_enabled)
+            self._live_mode_requested_outside_production = False
             self.razorpay_test_mode_enabled = False
+            if self._test_mode_requested_in_production:
+                # Fail closed: never allow live payments if test-mode flag was accidentally set in prod
+                self.razorpay_live_mode_enabled = False
+            else:
+                self.razorpay_live_mode_enabled = bool(self.razorpay_live_mode_enabled)
         else:
-            self.razorpay_test_mode_enabled = bool(self.razorpay_test_mode_enabled)
+            self._test_mode_requested_in_production = False
+            self._live_mode_requested_outside_production = bool(self.razorpay_live_mode_enabled)
+            self.razorpay_live_mode_enabled = False
+            if self._live_mode_requested_outside_production:
+                # Fail closed: never allow test payments if live-mode flag was accidentally set in staging/dev
+                self.razorpay_test_mode_enabled = False
+            else:
+                self.razorpay_test_mode_enabled = bool(self.razorpay_test_mode_enabled)
+
+    @property
+    def payment_mode(self) -> str:
+        """Returns active Razorpay mode: 'live' (prod only), 'test' (staging/dev only), or 'disabled'."""
+        if self.billing_environment == "production" and self.razorpay_live_mode_enabled:
+            return "live"
+        if self.billing_environment != "production" and self.razorpay_test_mode_enabled:
+            return "test"
+        return "disabled"
+
+    @property
+    def payments_active(self) -> bool:
+        """True when either live mode (in production) or test mode (in staging/dev) is active."""
+        return self.payment_mode in ("live", "test")
+
+    @property
+    def new_checkouts_allowed(self) -> bool:
+        """True when payments are active AND the emergency checkout kill switch is OFF."""
+        return self.payments_active and not self.billing_emergency_kill_switch
 
     @property
     def is_public_cloud(self) -> bool:
@@ -209,4 +249,6 @@ class CloudConfig:
             billing_enforcement_mode=env.get("BILLING_ENFORCEMENT_MODE", "beta_grandfather"),
             billing_environment=env.get("BILLING_ENVIRONMENT", ""),
             razorpay_test_mode_enabled=_is_truthy(env.get("RAZORPAY_TEST_MODE_ENABLED", "0")),
+            razorpay_live_mode_enabled=_is_truthy(env.get("RAZORPAY_LIVE_MODE_ENABLED", "0")),
+            billing_emergency_kill_switch=_is_truthy(env.get("BILLING_EMERGENCY_KILL_SWITCH", "0")),
         )
