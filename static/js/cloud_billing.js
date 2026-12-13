@@ -7,11 +7,21 @@
     let txBody = null;
     let paymentResultEl = null;
     let betaNoteEl = null;
+    let notifSectionEl = null;
+    let notifListEl = null;
+    let notifCountPillEl = null;
+    let upgradeDisclosureEl = null;
+    let openCancelBtn = null;
+    let reconcileBtn = null;
+    let cancelModalEl = null;
+    let confirmCancelChk = null;
+    let confirmCancelBtn = null;
     let previewButtons = [];
     let checkoutButtons = [];
     let previewEndpoint = "/api/cloud/billing/preview-change";
     let previewInFlight = false;
     let checkoutInFlight = false;
+    let lifecycleActionInFlight = false;
     let currentEntitlement = null;
 
     function showError(msg) {
@@ -105,11 +115,13 @@
         const isBeta = !!(currentEntitlement && currentEntitlement.beta_grandfathered);
         const curPlan = currentEntitlement ? String(currentEntitlement.plan_code || "").toUpperCase() : "";
         const curStatus = currentEntitlement ? String(currentEntitlement.status || "").toUpperCase() : "";
+        const subMeta = (currentEntitlement && currentEntitlement.subscription) || {};
+        const retryInProgress = !!subMeta.renewal_retry_in_progress;
 
         if (betaNoteEl) {
             if (isBeta) {
                 betaNoteEl.textContent =
-                    "COMPLIMENTARY CLOSED BETA PRO PROTECTION: Your account includes complimentary PRO access (₹0). You do not need to pay for PRO; if you test upgrading to BUSINESS and a test payment fails, your complimentary PRO access stays untouched.";
+                    "COMPLIMENTARY CLOSED BETA PRO PROTECTION: Your account includes complimentary PRO access (₹0). You do not need to pay for PRO; if you test upgrading to BUSINESS and a test payment fails or is later canceled, your complimentary PRO access stays untouched.";
                 betaNoteEl.style.display = "block";
             } else {
                 betaNoteEl.style.display = "none";
@@ -134,14 +146,28 @@
                 btn.setAttribute("aria-disabled", "true");
                 btn.title = `Your ${plan} plan is already active.`;
                 btn.textContent = `${plan} PLAN ACTIVE`;
+            } else if (curPlan === plan && retryInProgress) {
+                btn.disabled = true;
+                btn.setAttribute("aria-disabled", "true");
+                btn.title = "Automatic renewal retry is in progress on Razorpay. Use the Retry Payment link above to avoid duplicate subscriptions.";
+                btn.textContent = `${plan} RENEWAL RETRYING`;
+            } else if (curPlan === "BUSINESS" && curStatus === "ACTIVE" && plan === "PRO") {
+                btn.disabled = true;
+                btn.setAttribute("aria-disabled", "true");
+                btn.title = "Your BUSINESS plan is currently active. Cancel auto-renewal at period end before moving to PRO.";
+                btn.textContent = "INCLUDED IN BUSINESS";
             } else {
                 btn.disabled = false;
                 btn.removeAttribute("aria-disabled");
                 btn.removeAttribute("title");
-                btn.textContent =
-                    plan === "PRO"
-                        ? "START TEST CHECKOUT — PRO (₹299/mo)"
-                        : "START TEST CHECKOUT — BUSINESS (₹999/mo)";
+                if (plan === "BUSINESS" && curPlan === "PRO") {
+                    btn.textContent = "UPGRADE TO BUSINESS — ₹999/mo (TEST)";
+                } else {
+                    btn.textContent =
+                        plan === "PRO"
+                            ? "START TEST CHECKOUT — PRO (₹299/mo)"
+                            : "START TEST CHECKOUT — BUSINESS (₹999/mo)";
+                }
             }
         });
     }
@@ -225,6 +251,363 @@
         }
 
         syncCheckoutButtonsState();
+        renderLifecyclePanel(ent);
+    }
+
+    function renderLifecyclePanel(ent) {
+        const sub = (ent && ent.subscription) || {};
+        const badgeEl = document.getElementById("bill-lifecycle-badge");
+        const periodEl = document.getElementById("bill-period-range");
+        const nextRenEl = document.getElementById("bill-next-renewal");
+        const cancelStEl = document.getElementById("bill-cancel-status");
+        const provStEl = document.getElementById("bill-provider-status");
+        const remEl = document.getElementById("bill-remaining-access");
+        const renCntEl = document.getElementById("bill-renewal-count");
+        const retryBox = document.getElementById("bill-retry-callout");
+        const retryTitle = document.getElementById("bill-retry-title");
+        const retryDesc = document.getElementById("bill-retry-desc");
+        const retryActions = document.getElementById("bill-retry-actions");
+
+        const provider = String(sub.billing_provider || "NONE").toUpperCase();
+        const provStatus = String(sub.provider_status || "NONE").toUpperCase();
+        const isRazorpay = provider === "RAZORPAY";
+        const isBetaOnly = !!ent.beta_grandfathered && !isRazorpay;
+        const cancelAtEnd = !!sub.cancel_at_period_end;
+        const remDays = Number(sub.remaining_days || 0);
+        const startFmt = sub.current_period_start ? CloudCore.formatLocalDateTime(sub.current_period_start) : null;
+        const endFmt = sub.current_period_end ? CloudCore.formatLocalDateTime(sub.current_period_end) : null;
+        const nextFmt = sub.next_billing_at ? CloudCore.formatLocalDateTime(sub.next_billing_at) : null;
+
+        if (badgeEl) {
+            if (isBetaOnly) {
+                badgeEl.textContent = "COMPLIMENTARY BETA";
+            } else if (provStatus === "HALTED") {
+                badgeEl.textContent = "HALTED // ACTION REQUIRED";
+            } else if (provStatus === "PENDING" || ent.status === "PAST_DUE") {
+                badgeEl.textContent = "RETRYING PAYMENT";
+            } else if (cancelAtEnd) {
+                badgeEl.textContent = "CANCELS AT PERIOD END";
+            } else if (ent.status === "EXPIRED") {
+                badgeEl.textContent = "EXPIRED // FREE PLAN";
+            } else if (isRazorpay) {
+                badgeEl.textContent = "AUTO-RENEW ACTIVE";
+            } else {
+                badgeEl.textContent = "NO RECURRING BILLING";
+            }
+        }
+
+        if (periodEl) {
+            if (startFmt && endFmt) {
+                periodEl.textContent = `${startFmt} -> ${endFmt}`;
+            } else if (endFmt) {
+                periodEl.textContent = `Paid through ${endFmt}`;
+            } else if (isBetaOnly) {
+                periodEl.textContent = "Complimentary Closed Beta (no expiry)";
+            } else {
+                periodEl.textContent = "No active paid billing period";
+            }
+        }
+
+        if (nextRenEl) {
+            if (isBetaOnly) {
+                nextRenEl.textContent = "None (Complimentary Closed Beta — ₹0)";
+            } else if (cancelAtEnd && endFmt) {
+                nextRenEl.textContent = `Auto-renewal disabled (ends ${endFmt})`;
+            } else if (nextFmt && isRazorpay && provStatus !== "HALTED") {
+                nextRenEl.textContent = nextFmt;
+            } else if (provStatus === "HALTED") {
+                nextRenEl.textContent = "Paused (automatic retries exhausted)";
+            } else {
+                nextRenEl.textContent = "No scheduled renewal";
+            }
+        }
+
+        if (cancelStEl) {
+            if (cancelAtEnd && endFmt) {
+                cancelStEl.textContent = `SCHEDULED FOR ${endFmt} (${remDays} day(s) remaining)`;
+                cancelStEl.style.color = "var(--accent-amber)";
+            } else if (ent.status === "EXPIRED") {
+                cancelStEl.textContent = "ENDED (Downgraded non-destructively to FREE)";
+                cancelStEl.style.color = "var(--text-secondary)";
+            } else if (isBetaOnly) {
+                cancelStEl.textContent = "Not applicable (Complimentary Beta)";
+                cancelStEl.style.color = "var(--accent-cyan)";
+            } else if (isRazorpay) {
+                cancelStEl.textContent = "Active auto-renewal";
+                cancelStEl.style.color = "var(--accent-green)";
+            } else {
+                cancelStEl.textContent = "None";
+                cancelStEl.style.color = "var(--text-secondary)";
+            }
+        }
+
+        if (provStEl) {
+            provStEl.textContent = isRazorpay
+                ? `RAZORPAY // ${provStatus}`
+                : (isBetaOnly ? "BETA_COMPLIMENTARY" : "NONE");
+        }
+
+        if (remEl) {
+            if (isBetaOnly) {
+                remEl.textContent = "Complimentary Beta PRO active";
+            } else if (remDays > 0 && endFmt) {
+                remEl.textContent = `${remDays} day(s) remaining (until ${endFmt})`;
+            } else if (sub.in_renewal_grace_window) {
+                remEl.textContent = "Renewal webhook pending (syncing...)";
+            } else {
+                remEl.textContent = "No remaining paid period";
+            }
+        }
+
+        if (renCntEl) {
+            renCntEl.textContent = String(sub.renewal_count || 0);
+        }
+
+        if (retryBox && retryTitle && retryDesc && retryActions) {
+            const showRetry = isRazorpay && (ent.status === "PAST_DUE" || provStatus === "PENDING" || provStatus === "HALTED");
+            if (showRetry) {
+                const isHalted = provStatus === "HALTED";
+                retryBox.className = "billing-retry-callout" + (isHalted ? " halted" : "");
+                retryTitle.textContent = isHalted
+                    ? "SUBSCRIPTION HALTED — AUTOMATIC RETRIES EXHAUSTED"
+                    : "RENEWAL PAYMENT FAILED — RAZORPAY AUTOMATIC RETRY ACTIVE";
+                const accessNote = remDays > 0 && endFmt
+                    ? `Your already-paid ${ent.plan_name} access remains active until ${endFmt}. `
+                    : "Your paid billing period has expired and FREE limits apply until payment is recovered. ";
+                const reasonNote = sub.last_failure_reason
+                    ? `Latest reason: ${sub.last_failure_reason}`
+                    : "Update your payment method or retry the open invoice on Razorpay to restore seamless auto-renewal.";
+                retryDesc.textContent = accessNote + reasonNote;
+                retryActions.textContent = "";
+                if (sub.payment_retry_url && /^https:\/\/(rzp\.io|api\.razorpay\.com|pages\.razorpay\.com)\//.test(sub.payment_retry_url)) {
+                    const link = document.createElement("a");
+                    link.className = "pub-btn pub-btn-primary";
+                    link.href = sub.payment_retry_url;
+                    link.target = "_blank";
+                    link.rel = "noopener noreferrer";
+                    link.textContent = "RETRY PAYMENT / UPDATE METHOD ON RAZORPAY";
+                    retryActions.appendChild(link);
+                }
+                retryBox.style.display = "block";
+            } else {
+                retryBox.style.display = "none";
+            }
+        }
+
+        if (openCancelBtn) {
+            if (lifecycleActionInFlight) {
+                openCancelBtn.disabled = true;
+                openCancelBtn.title = "Subscription request in progress...";
+            } else if (sub.can_cancel) {
+                openCancelBtn.disabled = false;
+                openCancelBtn.removeAttribute("title");
+                openCancelBtn.textContent = "CANCEL SUBSCRIPTION";
+            } else if (cancelAtEnd) {
+                openCancelBtn.disabled = true;
+                openCancelBtn.title = "Cancellation at end of billing period is already scheduled.";
+                openCancelBtn.textContent = "CANCELLATION SCHEDULED";
+            } else if (isBetaOnly) {
+                openCancelBtn.disabled = true;
+                openCancelBtn.title = "Complimentary Closed Beta PRO access has no recurring billing to cancel.";
+                openCancelBtn.textContent = "COMPLIMENTARY BETA (NO BILLING)";
+            } else {
+                openCancelBtn.disabled = true;
+                openCancelBtn.title = "No active paid Razorpay subscription to cancel.";
+                openCancelBtn.textContent = "CANCEL SUBSCRIPTION";
+            }
+        }
+    }
+
+    function renderUpgradeQuote(quote) {
+        if (!upgradeDisclosureEl) return;
+        if (quote && quote.disclosure) {
+            upgradeDisclosureEl.textContent = quote.disclosure;
+            upgradeDisclosureEl.style.display = "block";
+        } else {
+            upgradeDisclosureEl.style.display = "none";
+        }
+    }
+
+    async function dismissNotification(notifId) {
+        if (!notifId) return;
+        try {
+            await CloudCore.apiFetch(`/api/cloud/billing/notifications/${encodeURIComponent(notifId)}/read`, {
+                method: "POST",
+                body: {}
+            });
+            await loadBilling();
+        } catch (err) {
+            showError(err.message || "Unable to dismiss notification.");
+        }
+    }
+
+    function renderNotifications(notifs, unreadCount) {
+        if (!notifSectionEl || !notifListEl) return;
+        const items = Array.isArray(notifs) ? notifs : [];
+        if (items.length === 0) {
+            notifSectionEl.style.display = "none";
+            return;
+        }
+        notifSectionEl.style.display = "block";
+        if (notifCountPillEl) {
+            notifCountPillEl.textContent = `${Number(unreadCount || 0)} UNREAD`;
+        }
+        notifListEl.textContent = "";
+        const wrap = document.createElement("div");
+        wrap.className = "billing-notif-list";
+        items.slice(0, 8).forEach((n) => {
+            const sev = String(n.severity || "INFO").toLowerCase();
+            const row = document.createElement("div");
+            row.className = `billing-notif-item sev-${sev}` + (n.is_read ? "" : " unread");
+
+            const content = document.createElement("div");
+            content.className = "billing-notif-content";
+
+            const title = document.createElement("div");
+            title.className = "billing-notif-title";
+            title.textContent = n.title || "BILLING UPDATE";
+
+            const msg = document.createElement("div");
+            msg.className = "billing-notif-msg";
+            msg.textContent = n.message || "";
+
+            const meta = document.createElement("div");
+            meta.className = "billing-notif-meta";
+            meta.textContent =
+                (n.created_at ? CloudCore.formatLocalDateTime(n.created_at) : "--") +
+                (n.is_read ? " · READ" : " · UNREAD");
+
+            content.append(title, msg, meta);
+
+            const actions = document.createElement("div");
+            actions.className = "billing-notif-actions";
+            if (n.action_url && /^https:\/\/(rzp\.io|api\.razorpay\.com|pages\.razorpay\.com)\//.test(n.action_url)) {
+                const extLink = document.createElement("a");
+                extLink.className = "pub-btn pub-btn-cyan billing-notif-btn";
+                extLink.href = n.action_url;
+                extLink.target = "_blank";
+                extLink.rel = "noopener noreferrer";
+                extLink.textContent = "OPEN RAZORPAY LINK";
+                actions.appendChild(extLink);
+            }
+            if (!n.is_read && n.id) {
+                const disBtn = document.createElement("button");
+                disBtn.type = "button";
+                disBtn.className = "pub-btn billing-notif-btn";
+                disBtn.textContent = "DISMISS";
+                disBtn.addEventListener("click", () => dismissNotification(n.id));
+                actions.appendChild(disBtn);
+            }
+            row.append(content, actions);
+            wrap.appendChild(row);
+        });
+        notifListEl.appendChild(wrap);
+    }
+
+    function openCancelModal() {
+        if (!cancelModalEl || !currentEntitlement) return;
+        const sub = currentEntitlement.subscription || {};
+        if (!sub.can_cancel) return;
+        const endFmt = sub.current_period_end
+            ? CloudCore.formatLocalDateTime(sub.current_period_end)
+            : "End of current paid period";
+        const targetPlan = currentEntitlement.beta_grandfathered ? "PRO (Complimentary Closed Beta)" : "FREE";
+
+        const untilEl = document.getElementById("bill-cancel-until");
+        const targetEl = document.getElementById("bill-cancel-target");
+        const sumEl = document.getElementById("bill-cancel-modal-summary");
+        const chkLbl = document.getElementById("bill-cancel-confirm-label");
+
+        if (untilEl) untilEl.textContent = endFmt;
+        if (targetEl) targetEl.textContent = targetPlan;
+        if (sumEl) {
+            sumEl.textContent =
+                `You are canceling automatic renewal for your ${currentEntitlement.plan_name} plan. ` +
+                `You will keep full paid access until ${endFmt} and will not be billed again.`;
+        }
+        if (chkLbl) {
+            chkLbl.textContent = `I confirm I want to stop auto-renewal and end paid ${currentEntitlement.plan_name} access after ${endFmt}.`;
+        }
+        if (confirmCancelChk) confirmCancelChk.checked = false;
+        if (confirmCancelBtn) confirmCancelBtn.disabled = true;
+        cancelModalEl.style.display = "flex";
+    }
+
+    function closeCancelModal() {
+        if (cancelModalEl) cancelModalEl.style.display = "none";
+        if (confirmCancelChk) confirmCancelChk.checked = false;
+        if (confirmCancelBtn) confirmCancelBtn.disabled = true;
+    }
+
+    async function confirmCancelSubscription() {
+        if (lifecycleActionInFlight || !confirmCancelChk || !confirmCancelChk.checked) return;
+        lifecycleActionInFlight = true;
+        if (confirmCancelBtn) {
+            confirmCancelBtn.disabled = true;
+            confirmCancelBtn.textContent = "CANCELING...";
+        }
+        clearError();
+        try {
+            const res = await CloudCore.apiFetch("/api/cloud/billing/subscription/cancel", {
+                method: "POST",
+                body: { confirm_cancel: true, reason: "Customer requested end-of-period cancellation" }
+            });
+            closeCancelModal();
+            const untilFmt = res.access_until ? CloudCore.formatLocalDateTime(res.access_until) : "the end of your billing period";
+            showPaymentResult(
+                "pending",
+                "SUBSCRIPTION CANCELLATION SCHEDULED",
+                `Auto-renewal is now turned off. Full ${res.plan_code || ""} features remain active until ${untilFmt}, after which your account moves to ${res.downgrade_target_plan_code || "FREE"} with zero data deletion.`
+            );
+            await loadBilling();
+        } catch (err) {
+            closeCancelModal();
+            showPaymentResult(
+                "error",
+                "UNABLE TO CANCEL SUBSCRIPTION",
+                err.message || "Cancellation request failed. Your subscription state was not changed."
+            );
+        } finally {
+            lifecycleActionInFlight = false;
+            if (confirmCancelBtn) confirmCancelBtn.textContent = "CONFIRM CANCEL AT PERIOD END";
+            if (currentEntitlement) renderLifecyclePanel(currentEntitlement);
+        }
+    }
+
+    async function triggerReconcileSubscription() {
+        if (lifecycleActionInFlight) return;
+        lifecycleActionInFlight = true;
+        if (reconcileBtn) {
+            reconcileBtn.disabled = true;
+            reconcileBtn.textContent = "SYNCING WITH RAZORPAY...";
+        }
+        clearError();
+        try {
+            const res = await CloudCore.apiFetch("/api/cloud/billing/subscription/reconcile", {
+                method: "POST",
+                body: {}
+            });
+            const actions = Array.isArray(res.actions_taken) ? res.actions_taken.join(", ") : "synced";
+            showPaymentResult(
+                "success",
+                "BILLING STATUS SYNCHRONIZED",
+                `Live Razorpay reconciliation completed (${actions}).`
+            );
+            await loadBilling();
+        } catch (err) {
+            showPaymentResult(
+                "error",
+                "BILLING SYNC FAILED",
+                err.message || "Unable to synchronize subscription status with Razorpay."
+            );
+        } finally {
+            lifecycleActionInFlight = false;
+            if (reconcileBtn) {
+                reconcileBtn.disabled = false;
+                reconcileBtn.textContent = "SYNC BILLING STATUS";
+            }
+            if (currentEntitlement) renderLifecyclePanel(currentEntitlement);
+        }
     }
 
     function renderPaymentTransactions(txs) {
@@ -243,7 +626,7 @@
         tbl.className = "proc-table cloud-data-table";
         const thead = document.createElement("thead");
         const headRow = document.createElement("tr");
-        ["TIME", "PLAN", "AMOUNT", "STATUS", "VERIFIED", "REFERENCE / NOTE"].forEach((col) => {
+        ["TIME", "PLAN / TYPE", "AMOUNT", "STATUS", "VERIFIED", "INVOICE & REFERENCE"].forEach((col) => {
             const th = document.createElement("th");
             th.textContent = col;
             headRow.appendChild(th);
@@ -259,7 +642,8 @@
             tdTime.textContent = tx.created_at ? CloudCore.formatLocalDateTime(tx.created_at) : "--";
 
             const tdPlan = document.createElement("td");
-            tdPlan.textContent = `${tx.plan_code || "--"}${tx.is_test_mode ? " (TEST)" : ""}`;
+            const kindLabel = tx.transaction_kind && tx.transaction_kind !== "INITIAL" ? ` · ${tx.transaction_kind}` : "";
+            tdPlan.textContent = `${tx.plan_code || "--"}${kindLabel}${tx.is_test_mode ? " (TEST)" : ""}`;
 
             const tdAmt = document.createElement("td");
             tdAmt.textContent = tx.amount_display || `₹${Math.round(Number(tx.amount_minor || 0) / 100)}`;
@@ -283,7 +667,22 @@
             if (st === "FAILED" && tx.failure_reason) {
                 tdRef.textContent = `${tx.failure_code ? tx.failure_code + ": " : ""}${tx.failure_reason}`;
             } else {
-                tdRef.textContent = tx.provider_payment_id || tx.provider_subscription_id || "--";
+                const refs = [];
+                if (tx.provider_invoice_id) refs.push(tx.provider_invoice_id);
+                if (tx.provider_payment_id) refs.push(tx.provider_payment_id);
+                if (refs.length === 0 && tx.provider_subscription_id) refs.push(tx.provider_subscription_id);
+                const refSpan = document.createElement("span");
+                refSpan.textContent = refs.length > 0 ? refs.join(" · ") : "--";
+                tdRef.appendChild(refSpan);
+                if (tx.invoice_short_url && /^https:\/\/(rzp\.io|api\.razorpay\.com|pages\.razorpay\.com)\//.test(tx.invoice_short_url)) {
+                    const recLink = document.createElement("a");
+                    recLink.className = "billing-receipt-link";
+                    recLink.href = tx.invoice_short_url;
+                    recLink.target = "_blank";
+                    recLink.rel = "noopener noreferrer";
+                    recLink.textContent = "INVOICE";
+                    tdRef.appendChild(recLink);
+                }
             }
 
             tr.append(tdTime, tdPlan, tdAmt, tdStatus, tdVer, tdRef);
@@ -628,6 +1027,8 @@
         try {
             const data = await CloudCore.apiFetch("/api/cloud/billing");
             renderEntitlement(data.entitlement, data.capacity_estimate);
+            renderUpgradeQuote(data.upgrade_quote || null);
+            renderNotifications(data.notifications || [], data.unread_notification_count || 0);
             renderPaymentTransactions(data.payment_transactions || []);
             renderAuditLogs(data.audit_logs || []);
         } catch (err) {
@@ -644,6 +1045,37 @@
         txBody = document.getElementById("bill-transactions-body");
         paymentResultEl = document.getElementById("bill-payment-result");
         betaNoteEl = document.getElementById("bill-beta-protection-note");
+        notifSectionEl = document.getElementById("bill-notifications-section");
+        notifListEl = document.getElementById("bill-notifications-list");
+        notifCountPillEl = document.getElementById("bill-notif-count-pill");
+        upgradeDisclosureEl = document.getElementById("bill-upgrade-disclosure");
+        openCancelBtn = document.getElementById("btn-open-cancel-modal");
+        reconcileBtn = document.getElementById("btn-reconcile-billing");
+        cancelModalEl = document.getElementById("bill-cancel-modal");
+        confirmCancelChk = document.getElementById("chk-confirm-cancel");
+        confirmCancelBtn = document.getElementById("btn-confirm-cancel-sub");
+
+        const closeCancelBtn = document.getElementById("btn-close-cancel-modal");
+        const keepSubBtn = document.getElementById("btn-keep-subscription");
+        if (openCancelBtn) openCancelBtn.addEventListener("click", openCancelModal);
+        if (closeCancelBtn) closeCancelBtn.addEventListener("click", closeCancelModal);
+        if (keepSubBtn) keepSubBtn.addEventListener("click", closeCancelModal);
+        if (confirmCancelChk && confirmCancelBtn) {
+            confirmCancelChk.addEventListener("change", () => {
+                confirmCancelBtn.disabled = !confirmCancelChk.checked || lifecycleActionInFlight;
+            });
+        }
+        if (confirmCancelBtn) {
+            confirmCancelBtn.addEventListener("click", confirmCancelSubscription);
+        }
+        if (reconcileBtn) {
+            reconcileBtn.addEventListener("click", triggerReconcileSubscription);
+        }
+        if (cancelModalEl) {
+            cancelModalEl.addEventListener("click", (evt) => {
+                if (evt.target === cancelModalEl) closeCancelModal();
+            });
+        }
 
         const btnWrap = document.getElementById("bill-preview-buttons");
         if (btnWrap && btnWrap.getAttribute("data-preview-endpoint")) {

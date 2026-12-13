@@ -21,7 +21,11 @@ import {
 import {
   assertNonProductionTestBillingEnv,
   assertRazorpayTestModeKey,
+  cancelRazorpaySubscription,
+  fetchRazorpaySubscriptionAndInvoices,
   hmacSha256Hex,
+  sanitizeRazorpayHostedUrl,
+  verifyCapturedSubscriptionChargeWithRazorpay,
   verifyRazorpaySubscriptionSignature,
   verifyRazorpayWebhookSignature,
 } from "../supabase/functions/_shared/razorpay.ts";
@@ -245,4 +249,186 @@ test("assertNonProductionTestBillingEnv blocks production and HMAC signature hel
   const wsig = await hmacSha256Hex(raw, secret);
   assert.equal(await verifyRazorpayWebhookSignature(raw, wsig, secret), true);
   assert.equal(await verifyRazorpayWebhookSignature(raw + " ", wsig, secret), false);
+});
+
+test("Phase 6C sanitizeRazorpayHostedUrl allows only official Razorpay domains and blocks open redirects", () => {
+  assert.equal(sanitizeRazorpayHostedUrl("https://rzp.io/i/TestInv123"), "https://rzp.io/i/TestInv123");
+  assert.equal(
+    sanitizeRazorpayHostedUrl("https://api.razorpay.com/v1/invoices/inv_123"),
+    "https://api.razorpay.com/v1/invoices/inv_123",
+  );
+  assert.equal(
+    sanitizeRazorpayHostedUrl("https://pages.razorpay.com/sub/abc123"),
+    "https://pages.razorpay.com/sub/abc123",
+  );
+  for (const bad of [
+    "",
+    "http://rzp.io/i/insecure",
+    "https://evil.example/https://rzp.io/i/phish",
+    "https://rzp.io.evil.example/i/phish",
+    "javascript:alert(1)",
+    "https://rzp.io/i/has space",
+  ]) {
+    assert.equal(sanitizeRazorpayHostedUrl(bad), null, `Expected null for ${bad}`);
+  }
+});
+
+test("Phase 6C cancelRazorpaySubscription and final-cycle completed charge verification work safely", async () => {
+  const origFetch = globalThis.fetch;
+  const calls: Array<{ url: string; method: string; body?: string }> = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const method = String(init?.method || "GET").toUpperCase();
+    const body = typeof init?.body === "string" ? init.body : undefined;
+    calls.push({ url, method, body });
+
+    if (url.endsWith("/subscriptions/sub_cycle12/cancel") && method === "POST") {
+      return new Response(
+        JSON.stringify({ id: "sub_cycle12", status: "active", current_end: 1800000000 }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.endsWith("/subscriptions/sub_alreadydone01/cancel") && method === "POST") {
+      return new Response(
+        JSON.stringify({ error: { code: "BAD_REQUEST_ERROR", description: "Subscription is already cancelled" } }),
+        { status: 400, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.endsWith("/subscriptions/sub_alreadydone01") && method === "GET") {
+      return new Response(
+        JSON.stringify({ id: "sub_alreadydone01", status: "cancelled", current_end: 1800000000 }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.endsWith("/payments/pay_final12")) {
+      return new Response(
+        JSON.stringify({
+          id: "pay_final12",
+          status: "captured",
+          amount: 29900,
+          currency: "INR",
+          invoice_id: "inv_final12",
+          method: "upi",
+          created_at: 1796985000,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.endsWith("/subscriptions/sub_cycle12") && method === "GET") {
+      return new Response(
+        JSON.stringify({
+          id: "sub_cycle12",
+          status: "completed",
+          plan_id: "plan_protest12345",
+          paid_count: 12,
+          remaining_count: 0,
+          current_start: 1796985000,
+          current_end: 1799577000,
+          notes: { owner_id: "00000000-0000-0000-0000-000000000099", plan_code: "PRO" },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.endsWith("/invoices/inv_final12")) {
+      return new Response(
+        JSON.stringify({
+          id: "inv_final12",
+          status: "paid",
+          subscription_id: "sub_cycle12",
+          payment_id: "pay_final12",
+          amount_paid: 29900,
+          currency: "INR",
+          short_url: "https://rzp.io/i/invfinal12",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response(JSON.stringify({ error: { description: "Not found" } }), { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    // 1. Cycle-end cancel sends cancel_at_cycle_end: 1
+    const c1 = await cancelRazorpaySubscription("rzp_test_1DP5mmOlF5G5ag", "secret_test_123456", "sub_cycle12", true);
+    assert.equal(c1.ok, true);
+    if (c1.ok) {
+      assert.equal(c1.providerStatus, "ACTIVE");
+      assert.equal(c1.alreadyCanceled, false);
+    }
+    assert.equal(calls[0].body, JSON.stringify({ cancel_at_cycle_end: 1 }));
+
+    // 2. Already-cancelled 400 confirms live cancelled state idempotently
+    const c2 = await cancelRazorpaySubscription("rzp_test_1DP5mmOlF5G5ag", "secret_test_123456", "sub_alreadydone01", false);
+    assert.equal(c2.ok, true);
+    if (c2.ok) {
+      assert.equal(c2.alreadyCanceled, true);
+      assert.equal(c2.providerStatus, "CANCELLED");
+    }
+
+    // 3. Final-cycle `completed` subscription rejected when allowCompletedSubscription=false, accepted when true!
+    const denied = await verifyCapturedSubscriptionChargeWithRazorpay("rzp_test_1DP5mmOlF5G5ag", "secret_test_123456", {
+      paymentId: "pay_final12",
+      subscriptionId: "sub_cycle12",
+      expectedPlanId: "plan_protest12345",
+      expectedAmountMinor: 29900,
+      expectedOwnerId: "00000000-0000-0000-0000-000000000099",
+      expectedPlanCode: "PRO",
+      allowCompletedSubscription: false,
+    });
+    assert.equal(denied.ok, false);
+
+    const allowed = await verifyCapturedSubscriptionChargeWithRazorpay("rzp_test_1DP5mmOlF5G5ag", "secret_test_123456", {
+      paymentId: "pay_final12",
+      subscriptionId: "sub_cycle12",
+      expectedPlanId: "plan_protest12345",
+      expectedAmountMinor: 29900,
+      expectedOwnerId: "00000000-0000-0000-0000-000000000099",
+      expectedPlanCode: "PRO",
+      allowCompletedSubscription: true,
+    });
+    assert.equal(allowed.ok, true);
+    if (allowed.ok) {
+      assert.equal(allowed.subscriptionStatus, "completed");
+      assert.equal(allowed.nextBillingAtIso, null);
+      assert.equal(allowed.invoiceShortUrl, "https://rzp.io/i/invfinal12");
+      assert.equal(allowed.paidCount, 12);
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("Phase 6C fetchRazorpaySubscriptionAndInvoices fails closed with retryable 503 when /invoices errors", async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("/subscriptions/sub_invoutage01")) {
+      return new Response(JSON.stringify({ id: "sub_invoutage01", status: "active" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (url.includes("/invoices?subscription_id=sub_invoutage01")) {
+      return new Response(JSON.stringify({ error: { description: "Temporary upstream failure" } }), {
+        status: 503,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const res = await fetchRazorpaySubscriptionAndInvoices(
+      "rzp_test_1DP5mmOlF5G5ag",
+      "secret_test_123456",
+      "sub_invoutage01",
+    );
+    assert.equal(res.ok, false);
+    if (!res.ok) {
+      assert.equal(res.retryable, true);
+      assert.equal(res.status, 503);
+      assert.equal(res.errorCode, "PROVIDER_VERIFICATION_UNAVAILABLE");
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

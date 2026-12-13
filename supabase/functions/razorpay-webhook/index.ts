@@ -15,6 +15,7 @@
 import {
   assertNonProductionTestBillingEnv,
   assertRazorpayTestModeKey,
+  cancelRazorpaySubscription,
   epochSecondsToIsoOrNull,
   isValidRazorpayInvoiceId,
   isValidRazorpayPaymentId,
@@ -22,6 +23,7 @@ import {
   isValidRazorpaySubscriptionId,
   razorpayApiRequest,
   resolveRazorpayPlanId,
+  sanitizeRazorpayHostedUrl,
   verifyCapturedSubscriptionChargeWithRazorpay,
   verifyRazorpayWebhookSignature,
 } from "../_shared/razorpay.ts";
@@ -29,8 +31,21 @@ import { jsonResponse, MAX_PAYLOAD_BYTES, sha256Hex } from "../_shared/security.
 import { initAdminContext, normalizeEnvSecret } from "../_shared/supabase.ts";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const CHARGE_ACTIVATION_EVENTS = new Set(["subscription.charged", "payment.captured"]);
-const NEVER_ACTIVATE_MANDATE_EVENTS = new Set(["subscription.authenticated", "subscription.activated"]);
+const CHARGE_ACTIVATION_EVENTS = new Set([
+  "subscription.charged",
+  "payment.captured",
+  "invoice.paid",
+]);
+const NEVER_ACTIVATE_MANDATE_EVENTS = new Set([
+  "subscription.authenticated",
+  "subscription.activated",
+]);
+const FAILURE_LIFECYCLE_EVENTS = new Set([
+  "payment.failed",
+  "invoice.payment_failed",
+  "subscription.pending",
+  "subscription.halted",
+]);
 
 Deno.serve(async (req: Request) => {
   if (req.method !== "POST") {
@@ -153,7 +168,11 @@ Deno.serve(async (req: Request) => {
   let currencyCode = String(payEntity.currency || invEntity.currency || "INR").trim().toUpperCase();
   let currentStartIso = epochSecondsToIsoOrNull(subEntity.current_start);
   let currentEndIso = epochSecondsToIsoOrNull(subEntity.current_end);
-  let effectiveEventAtIso = eventCreatedAtIso;
+  const paymentEntityCreatedIso = epochSecondsToIsoOrNull(payEntity.created_at);
+  let effectiveEventAtIso =
+    (eventType === "payment.failed" || eventType === "invoice.payment_failed") && paymentEntityCreatedIso
+      ? paymentEntityCreatedIso
+      : eventCreatedAtIso;
 
   const failureCode = String(payEntity.error_code || "").trim().slice(0, 80);
   const failureReason = String(
@@ -172,11 +191,21 @@ Deno.serve(async (req: Request) => {
     account_id: String(eventBody.account_id || ""),
   };
 
-  // On standalone `payment.captured` or `payment.failed` webhooks, subscription_id may reside on the invoice object
+  const payloadShortUrl = sanitizeRazorpayHostedUrl(invEntity.short_url || subEntity.short_url);
+  if (payloadShortUrl) {
+    extraMetadata.short_url = payloadShortUrl;
+  }
+  const payloadNextBillingIso = epochSecondsToIsoOrNull(subEntity.charge_at);
+  if (payloadNextBillingIso) {
+    extraMetadata.next_billing_at = payloadNextBillingIso;
+  }
+
+  // On standalone `payment.captured`, `payment.failed`, or `invoice.payment_failed` webhooks,
+  // `subscription_id` & hosted `short_url` may reside on the invoice object
   if (
     !providerSubscriptionId &&
     providerInvoiceId &&
-    (CHARGE_ACTIVATION_EVENTS.has(eventType) || eventType === "payment.failed")
+    (CHARGE_ACTIVATION_EVENTS.has(eventType) || eventType === "payment.failed" || eventType === "invoice.payment_failed")
   ) {
     const invLookup = await razorpayApiRequest(
       "GET",
@@ -198,6 +227,30 @@ Deno.serve(async (req: Request) => {
       const discoveredSub = String(invLookup.data.subscription_id || "").trim();
       if (isValidRazorpaySubscriptionId(discoveredSub)) {
         providerSubscriptionId = discoveredSub;
+      }
+      const discoveredShortUrl = sanitizeRazorpayHostedUrl(invLookup.data.short_url);
+      if (discoveredShortUrl && !extraMetadata.short_url) {
+        extraMetadata.short_url = discoveredShortUrl;
+      }
+    }
+  }
+
+  // On failed renewal lifecycle events (`subscription.pending` / `subscription.halted`), fetch hosted retry `short_url`
+  if (FAILURE_LIFECYCLE_EVENTS.has(eventType) && !extraMetadata.short_url && providerSubscriptionId) {
+    const subLookup = await razorpayApiRequest(
+      "GET",
+      `/subscriptions/${encodeURIComponent(providerSubscriptionId)}`,
+      keyCheck.keyId,
+      razorpayKeySecret,
+    );
+    if (subLookup.ok) {
+      const subShortUrl = sanitizeRazorpayHostedUrl(subLookup.data.short_url);
+      if (subShortUrl) {
+        extraMetadata.short_url = subShortUrl;
+      }
+      const subChargeAt = epochSecondsToIsoOrNull(subLookup.data.charge_at);
+      if (subChargeAt && !extraMetadata.next_billing_at) {
+        extraMetadata.next_billing_at = subChargeAt;
       }
     }
   }
@@ -225,7 +278,7 @@ Deno.serve(async (req: Request) => {
         const { data: subRow } = await admin
           .from("user_subscriptions")
           .select("owner_id, plan_code")
-          .eq("external_subscription_id", providerSubscriptionId)
+          .or(`external_subscription_id.eq.${providerSubscriptionId},superseded_subscription_id.eq.${providerSubscriptionId}`)
           .limit(1)
           .maybeSingle();
         if (subRow) {
@@ -266,6 +319,7 @@ Deno.serve(async (req: Request) => {
             expectedAmountMinor: Number(planRow.price_monthly_minor),
             expectedOwnerId: ownerIdResolved,
             expectedPlanCode: planCodeResolved,
+            allowCompletedSubscription: true,
           },
         );
 
@@ -294,9 +348,18 @@ Deno.serve(async (req: Request) => {
           currencyCode = "INR";
           currentStartIso = chargeCheck.currentStartIso || currentStartIso;
           currentEndIso = chargeCheck.currentEndIso || currentEndIso;
-          effectiveEventAtIso = effectiveEventAtIso || chargeCheck.paymentCreatedAtIso;
+          // Authoritative payment capture timestamp beats delayed webhook delivery timestamp!
+          effectiveEventAtIso = chargeCheck.paymentCreatedAtIso || effectiveEventAtIso;
           extraMetadata.verified_via_api = true;
           extraMetadata.method = chargeCheck.method;
+          extraMetadata.provider_status = chargeCheck.subscriptionStatus.toUpperCase();
+          extraMetadata.paid_count = chargeCheck.paidCount;
+          if (chargeCheck.nextBillingAtIso) {
+            extraMetadata.next_billing_at = chargeCheck.nextBillingAtIso;
+          }
+          if (chargeCheck.invoiceShortUrl) {
+            extraMetadata.invoice_short_url = chargeCheck.invoiceShortUrl;
+          }
         }
       }
     }
@@ -351,6 +414,35 @@ Deno.serve(async (req: Request) => {
     processing_status: string;
     processing_note: string;
   };
+
+  // Zero-double-charge guarantee on webhook-driven PRO -> BUSINESS upgrades:
+  // if `apply_razorpay_verified_charge_v2` recorded a pending superseded subscription, cancel it now!
+  if (
+    !result.was_duplicate &&
+    CHARGE_ACTIVATION_EVENTS.has(eventType) &&
+    providerStatusVerified &&
+    ownerIdResolved
+  ) {
+    const { data: supRow } = await admin
+      .from("user_subscriptions")
+      .select("superseded_subscription_id, superseded_cancel_status")
+      .eq("owner_id", ownerIdResolved)
+      .maybeSingle();
+
+    const supId = String(supRow?.superseded_subscription_id || "").trim();
+    if (
+      isValidRazorpaySubscriptionId(supId) &&
+      (supRow?.superseded_cancel_status === "PENDING" || supRow?.superseded_cancel_status === "RETRY_PENDING")
+    ) {
+      const supRes = await cancelRazorpaySubscription(keyCheck.keyId, razorpayKeySecret, supId, false);
+      await admin.rpc("mark_superseded_subscription_canceled", {
+        p_owner_id: ownerIdResolved,
+        p_superseded_subscription_id: supId,
+        p_canceled: supRes.ok,
+        p_note: supRes.ok ? "Canceled automatically after verified webhook upgrade" : supRes.error,
+      });
+    }
+  }
 
   return jsonResponse({
     received: true,

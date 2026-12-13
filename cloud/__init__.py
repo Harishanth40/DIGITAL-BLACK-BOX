@@ -56,6 +56,12 @@ _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
         "cloud.payments",
         "format_payment_transaction_for_ui",
     ),
+    "format_billing_notification_for_ui": (
+        "cloud.payments",
+        "format_billing_notification_for_ui",
+    ),
+    "build_upgrade_quote": ("cloud.payments", "build_upgrade_quote"),
+    "sanitize_razorpay_hosted_url": ("cloud.payments", "sanitize_razorpay_hosted_url"),
     "validate_paid_plan_code": ("cloud.payments", "validate_paid_plan_code"),
     "validate_razorpay_test_key_id": ("cloud.payments", "validate_razorpay_test_key_id"),
     "verify_razorpay_subscription_signature": (

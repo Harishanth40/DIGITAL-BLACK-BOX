@@ -22,6 +22,18 @@ import { initAdminContext } from "../_shared/supabase.ts";
 
 const RATE_LIMIT_PER_MINUTE = 30;
 
+function isMissingIngestEntitlementRpcError(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  const code = String(err.code || "").trim().toUpperCase();
+  const msg = String(err.message || "").toLowerCase();
+  return (
+    code === "42883" ||
+    code === "PGRST202" ||
+    msg.includes("could not find the function") ||
+    (msg.includes("check_device_ingest_entitlement") && msg.includes("does not exist"))
+  );
+}
+
 function extractDeviceKey(req: Request): string {
   const headerKey = req.headers.get("X-BlackBox-Device-Key");
   if (headerKey && headerKey.trim()) return headerKey.trim();
@@ -86,6 +98,61 @@ Deno.serve(async (req: Request) => {
       429,
       { "Retry-After": "60" },
     );
+  }
+
+  // Enforce subscription expiry & active-device quota EVEN WITHOUT customer login!
+  // Automatically transitions overdue paid subscriptions to FREE/EXPIRED (or restores beta)
+  // and non-destructively pauses excess devices (HTTP 402 -> agent backs off without revoking
+  // credentials, resuming automatically when upgraded). Gracefully skips ONLY on pre-6C DBs.
+  const { data: entRows, error: entErr } = await admin.rpc(
+    "check_device_ingest_entitlement",
+    { p_owner_id: ownerId, p_device_id: deviceId },
+  );
+  if (entErr) {
+    if (!isMissingIngestEntitlementRpcError(entErr)) {
+      return jsonResponse(
+        {
+          error: "Unable to verify subscription ingestion entitlement. Please retry shortly.",
+          error_code: "ENTITLEMENT_LOOKUP_FAILED",
+        },
+        503,
+        { "Retry-After": "60" },
+      );
+    }
+  } else if (!Array.isArray(entRows) || entRows.length === 0) {
+    return jsonResponse(
+      {
+        error: "Unable to resolve subscription ingestion entitlement.",
+        error_code: "ENTITLEMENT_LOOKUP_FAILED",
+      },
+      503,
+      { "Retry-After": "60" },
+    );
+  } else {
+    const ent = entRows[0] as {
+      allowed: boolean;
+      error_code: string;
+      plan_code: string;
+      status: string;
+      max_active_devices: number;
+      active_device_count: number;
+      device_rank: number;
+    };
+    if (!ent.allowed) {
+      return jsonResponse(
+        {
+          error: `Cloud telemetry ingestion is paused for this device because your ${ent.plan_code} plan allows ${ent.max_active_devices} active device(s) (${ent.active_device_count} active). Local monitoring continues safely; revoke excess devices or upgrade to resume cloud sync automatically.`,
+          error_code: ent.error_code || "PLAN_DEVICE_QUOTA_EXCEEDED",
+          plan_code: ent.plan_code,
+          subscription_status: ent.status,
+          max_active_devices: Number(ent.max_active_devices),
+          active_device_count: Number(ent.active_device_count),
+          device_rank: Number(ent.device_rank),
+        },
+        402,
+        { "Retry-After": "300" },
+      );
+    }
   }
 
   // Enforce payload size limit (<= 256 KiB) and JSON structure

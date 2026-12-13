@@ -312,12 +312,14 @@ class TestPhase3DashboardWebAndIsolation(unittest.TestCase):
             supabase_url="https://mockproj.supabase.co",
             supabase_publishable_key="sb_publishable_mock_key",
             app_base_url="http://127.0.0.1:5000",
+            app_mode="local",
+            force_https=False,
         )
         self.cloud_client = SupabaseClient(
             config=self.cloud_cfg, transport=self.backend.transport
         )
         self.flask_app = app_module.create_app(
-            db_path=self.db_path, cloud_client=self.cloud_client
+            db_path=self.db_path, cloud_client=self.cloud_client, app_mode="local"
         )
 
         self.alice = self.backend.seed_user("alice@phase3.test", "AlicePass123!", "Alice Lead")

@@ -525,12 +525,14 @@ class TestPhase4WebInvestigationAndIsolation(unittest.TestCase):
             supabase_url="https://mockproj.supabase.co",
             supabase_publishable_key="sb_publishable_mock_key",
             app_base_url="http://127.0.0.1:5000",
+            app_mode="local",
+            force_https=False,
         )
         self.cloud_client = SupabaseClient(
             config=self.cloud_cfg, transport=self.backend.transport
         )
         self.flask_app = app_module.create_app(
-            db_path=self.db_path, cloud_client=self.cloud_client
+            db_path=self.db_path, cloud_client=self.cloud_client, app_mode="local"
         )
 
         self.alice = self.backend.seed_user("alice@phase4.test", "AlicePass123!", "Alice Investigator")
@@ -1367,10 +1369,14 @@ class TestPhase4ForensicAuditRegressions(unittest.TestCase):
                 supabase_url="https://mockproj.supabase.co",
                 supabase_publishable_key="sb_publishable_mock_key",
                 app_base_url="http://127.0.0.1:5000",
+                app_mode="local",
+                force_https=False,
             )
             client_sb = SupabaseClient(config=cfg, transport=backend.transport)
             flask_app = app_module.create_app(
-                db_path=os.path.join(tmpdir, "audit_e2e.db"), cloud_client=client_sb
+                db_path=os.path.join(tmpdir, "audit_e2e.db"),
+                cloud_client=client_sb,
+                app_mode="local",
             )
             tc = flask_app.test_client()
             login_html = tc.get("/auth/login").get_data(as_text=True)

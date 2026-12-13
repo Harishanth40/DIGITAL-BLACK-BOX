@@ -18,16 +18,21 @@ Design guarantees:
 """
 
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
+import math
 import os
 from typing import Any, Dict, List, Optional, Tuple
+
+from cloud.payments import sanitize_razorpay_hosted_url
 
 PLAN_ORDER: Tuple[str, ...] = ("FREE", "PRO", "BUSINESS")
 
 VALID_SUBSCRIPTION_STATUSES = frozenset(
-    {"ACTIVE", "TRIALING", "PAST_DUE", "CANCELED", "BETA_GRANDFATHERED"}
+    {"ACTIVE", "TRIALING", "PAST_DUE", "CANCELED", "EXPIRED", "BETA_GRANDFATHERED"}
 )
+
+RENEWAL_WEBHOOK_GRACE_HOURS = 24
 
 
 @dataclass(frozen=True)
@@ -236,6 +241,21 @@ def ordered_plans(catalog: Optional[Dict[str, SubscriptionPlan]] = None) -> List
     return [p.to_dict() for p in plans]
 
 
+def _parse_iso_dt_utc(raw_val: Any) -> Optional[datetime]:
+    if raw_val is None or str(raw_val).strip() == "":
+        return None
+    try:
+        iso = str(raw_val).strip()
+        if iso.endswith("Z"):
+            iso = iso[:-1] + "+00:00"
+        dt = datetime.fromisoformat(iso)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
 def _is_override_active(override_row: Dict[str, Any], now_utc: Optional[datetime] = None) -> bool:
     """
     Returns True iff the override has no expires_at or expires strictly in the future.
@@ -244,17 +264,11 @@ def _is_override_active(override_row: Dict[str, Any], now_utc: Optional[datetime
     raw_exp = override_row.get("expires_at")
     if raw_exp is None or str(raw_exp).strip() == "":
         return True
-    try:
-        iso = str(raw_exp).strip()
-        if iso.endswith("Z"):
-            iso = iso[:-1] + "+00:00"
-        exp_dt = datetime.fromisoformat(iso)
-        if exp_dt.tzinfo is None:
-            exp_dt = exp_dt.replace(tzinfo=timezone.utc)
-        ref = now_utc or datetime.now(timezone.utc)
-        return exp_dt > ref
-    except (TypeError, ValueError):
+    exp_dt = _parse_iso_dt_utc(raw_exp)
+    if exp_dt is None:
         return False
+    ref = now_utc or datetime.now(timezone.utc)
+    return exp_dt > ref
 
 
 def resolve_user_entitlements(
@@ -267,31 +281,38 @@ def resolve_user_entitlements(
     enforcement_mode: str = "beta_grandfather",
     phase6a_tables_deployed: bool = False,
     lookup_failed: bool = False,
+    now_utc: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """
-    Computes an account's authoritative server-side entitlements.
+    Computes an account's authoritative server-side entitlements (mirrors PostgreSQL
+    `get_effective_entitlements` time-aware lifecycle rules):
 
-    Security & fail-closed behavior:
-    - If `lookup_failed=True`: ALWAYS fails closed to `FREE` with zero overrides
-      and zero premium features (entitlement lookup failures can NEVER grant Pro/Business).
-    - If `subscription_row` is absent:
-      - If `phase6a_tables_deployed=True` OR `enforcement_mode == 'enforce'`:
-        ALWAYS fails closed to `FREE` (existing Closed Beta accounts have explicit
-        `BETA_GRANDFATHERED` rows once Phase 6A SQL migration runs).
-      - ONLY when `phase6a_tables_deployed=False` (pre-migration Closed Beta DB)
-        AND `enforcement_mode == 'beta_grandfather'`: preserves existing beta
-        access (`PRO` / `BETA_GRANDFATHERED`).
-    - If `subscription_row` exists:
-      - `status in ('ACTIVE', 'TRIALING', 'BETA_GRANDFATHERED')` gets the assigned
-        `plan_code`'s limits; `PAST_DUE` / `CANCELED` degrade safely to `FREE`
-        limits WITHOUT deleting any existing devices or historical data.
-    - Explicit per-account `override_row` (server-managed only) is honored ONLY
-      when unexpired (`expires_at IS NULL` or `expires_at > now_utc`).
+    - `lookup_failed=True` -> fail closed to `FREE` with zero overrides/premium features.
+    - `BETA_GRANDFATHERED` -> always retains at least complimentary `PRO` access.
+    - `ACTIVE` / `TRIALING` on `RAZORPAY`:
+      - Entitled to `plan_code` while `current_period_end` is null or `> now_utc`.
+      - If `current_period_end <= now_utc`:
+        - Immediately degrades to `FREE` (or `PRO` if beta) when `cancel_at_period_end=True`,
+          `provider_status in ('HALTED','CANCELLED','COMPLETED','EXPIRED')`, or >24h past period end.
+        - Otherwise retains `plan_code` inside the 24h webhook/reconciliation grace buffer.
+    - `PAST_DUE` / `CANCELED`:
+      - Preserves already-paid `plan_code` while `current_period_end > now_utc`!
+      - Immediately degrades non-destructively to `FREE` (or `PRO` if beta) once `current_period_end <= now_utc`
+        (or if `current_period_end` is absent).
+    - `EXPIRED` -> degrades non-destructively to `FREE` (or `PRO` if beta).
     """
     cat = catalog or load_plan_catalog()
     mode = (enforcement_mode or "beta_grandfather").strip().lower()
     active_cnt = max(0, int(active_device_count or 0))
     revoked_cnt = max(0, int(revoked_device_count or 0))
+    ref_now = now_utc or datetime.now(timezone.utc)
+
+    in_renewal_grace = False
+    needs_reconciliation = False
+    paid_access_through_end = False
+    remaining_days = 0
+    can_cancel = False
+    renewal_retry_in_progress = False
 
     if lookup_failed:
         plan_code = "FREE"
@@ -301,10 +322,26 @@ def resolve_user_entitlements(
         override_row = None
         sub_meta: Dict[str, Any] = {
             "billing_provider": "NONE",
+            "provider_status": "NONE",
             "current_period_start": None,
             "current_period_end": None,
+            "next_billing_at": None,
+            "canceled_at": None,
             "cancel_at_period_end": False,
             "downgrade_target_plan_code": None,
+            "renewal_count": 0,
+            "payment_retry_url": None,
+            "last_failure_code": "",
+            "last_failure_reason": "",
+            "superseded_cancel_status": "NONE",
+            "superseded_cancel_pending": False,
+            "last_reconciled_at": None,
+            "remaining_days": 0,
+            "paid_access_active_through_period_end": False,
+            "in_renewal_grace_window": False,
+            "needs_reconciliation": False,
+            "can_cancel": False,
+            "renewal_retry_in_progress": False,
         }
     elif not subscription_row:
         if mode == "enforce" or phase6a_tables_deployed:
@@ -323,10 +360,26 @@ def resolve_user_entitlements(
             source = "closed_beta_grandfathered"
         sub_meta = {
             "billing_provider": "BETA_COMPLIMENTARY" if beta_grandfathered else "NONE",
+            "provider_status": "NONE",
             "current_period_start": None,
             "current_period_end": None,
+            "next_billing_at": None,
+            "canceled_at": None,
             "cancel_at_period_end": False,
             "downgrade_target_plan_code": None,
+            "renewal_count": 0,
+            "payment_retry_url": None,
+            "last_failure_code": "",
+            "last_failure_reason": "",
+            "superseded_cancel_status": "NONE",
+            "superseded_cancel_pending": False,
+            "last_reconciled_at": None,
+            "remaining_days": 0,
+            "paid_access_active_through_period_end": False,
+            "in_renewal_grace_window": False,
+            "needs_reconciliation": False,
+            "can_cancel": False,
+            "renewal_retry_in_progress": False,
         }
     else:
         raw_code = str(subscription_row.get("plan_code") or "FREE").strip().upper()
@@ -336,19 +389,110 @@ def resolve_user_entitlements(
         beta_grandfathered = bool(subscription_row.get("beta_grandfathered")) or (
             raw_status == "BETA_GRANDFATHERED"
         )
-        if raw_status in ("ACTIVE", "TRIALING", "BETA_GRANDFATHERED") and raw_code in cat:
-            plan_code = raw_code
+        billing_provider = str(subscription_row.get("billing_provider") or "NONE").strip().upper()
+        provider_status = str(subscription_row.get("provider_status") or "NONE").strip().upper()
+        superseded_cancel_status = str(subscription_row.get("superseded_cancel_status") or "NONE").strip().upper()
+        superseded_cancel_pending = superseded_cancel_status in ("PENDING", "RETRY_PENDING")
+        cancel_at_end = bool(subscription_row.get("cancel_at_period_end", False))
+        period_end_dt = _parse_iso_dt_utc(subscription_row.get("current_period_end"))
+        last_rec_dt = _parse_iso_dt_utc(subscription_row.get("last_reconciled_at"))
+
+        if period_end_dt is not None and period_end_dt > ref_now:
+            remaining_sec = (period_end_dt - ref_now).total_seconds()
+            remaining_days = max(1, int(math.ceil(remaining_sec / 86400.0)))
+
+        eff_status = raw_status
+        if raw_status == "BETA_GRANDFATHERED":
+            plan_code = raw_code if raw_code in ("PRO", "BUSINESS") else "PRO"
+        elif raw_status in ("ACTIVE", "TRIALING") and raw_code in cat:
+            if billing_provider == "RAZORPAY" and raw_code in ("PRO", "BUSINESS"):
+                if period_end_dt is None:
+                    # Paid Razorpay subscription without a valid paid period end fails closed immediately!
+                    plan_code = "PRO" if beta_grandfathered else "FREE"
+                    eff_status = "BETA_GRANDFATHERED" if beta_grandfathered else "EXPIRED"
+                    needs_reconciliation = True
+                elif period_end_dt <= ref_now:
+                    grace_cutoff = ref_now - timedelta(hours=RENEWAL_WEBHOOK_GRACE_HOURS)
+                    # Strict 24h webhook/reconciliation grace ONLY for ACTIVE auto-renewing subs
+                    # with provider_status == 'ACTIVE' and cancel_at_period_end == False
+                    if (
+                        raw_status == "ACTIVE"
+                        and provider_status == "ACTIVE"
+                        and not cancel_at_end
+                        and period_end_dt > grace_cutoff
+                    ):
+                        plan_code = raw_code
+                        in_renewal_grace = True
+                        needs_reconciliation = True
+                    else:
+                        plan_code = "PRO" if beta_grandfathered else "FREE"
+                        eff_status = "BETA_GRANDFATHERED" if beta_grandfathered else "EXPIRED"
+                        needs_reconciliation = True
+                else:
+                    plan_code = raw_code
+                    if cancel_at_end:
+                        paid_access_through_end = True
+            else:
+                plan_code = raw_code
+        elif raw_status in ("PAST_DUE", "CANCELED") and raw_code in cat:
+            # Preserve already-paid access until current_period_end; degrade immediately after expiry!
+            if period_end_dt is not None and period_end_dt > ref_now:
+                plan_code = raw_code
+                paid_access_through_end = True
+            else:
+                plan_code = "PRO" if beta_grandfathered else "FREE"
+                if beta_grandfathered:
+                    eff_status = "BETA_GRANDFATHERED"
+                if billing_provider == "RAZORPAY":
+                    needs_reconciliation = True
         else:
-            # Past-due or canceled accounts degrade cleanly to FREE without deleting data
-            plan_code = "FREE"
-        status = raw_status
+            plan_code = "PRO" if beta_grandfathered else "FREE"
+            if beta_grandfathered:
+                eff_status = "BETA_GRANDFATHERED"
+
+        if billing_provider == "RAZORPAY" and (
+            provider_status in ("PENDING", "HALTED") or superseded_cancel_pending
+        ):
+            needs_reconciliation = True
+        if needs_reconciliation and not superseded_cancel_pending and last_rec_dt is not None and (ref_now - last_rec_dt) < timedelta(minutes=5):
+            needs_reconciliation = False
+
+        renewal_retry_in_progress = (
+            billing_provider == "RAZORPAY"
+            and raw_status == "PAST_DUE"
+            and provider_status == "PENDING"
+        )
+        can_cancel = (
+            billing_provider == "RAZORPAY"
+            and raw_status in ("ACTIVE", "PAST_DUE")
+            and not cancel_at_end
+            and eff_status != "EXPIRED"
+        )
+
+        status = eff_status
         source = "database_subscription"
         sub_meta = {
-            "billing_provider": str(subscription_row.get("billing_provider") or "NONE"),
+            "billing_provider": billing_provider,
+            "provider_status": provider_status,
             "current_period_start": subscription_row.get("current_period_start"),
             "current_period_end": subscription_row.get("current_period_end"),
-            "cancel_at_period_end": bool(subscription_row.get("cancel_at_period_end", False)),
+            "next_billing_at": None if cancel_at_end else subscription_row.get("next_billing_at"),
+            "canceled_at": subscription_row.get("canceled_at"),
+            "cancel_at_period_end": cancel_at_end,
             "downgrade_target_plan_code": subscription_row.get("downgrade_target_plan_code"),
+            "renewal_count": max(0, int(subscription_row.get("renewal_count") or 0)),
+            "payment_retry_url": sanitize_razorpay_hosted_url(subscription_row.get("payment_retry_url")),
+            "last_failure_code": str(subscription_row.get("last_failure_code") or "")[:80],
+            "last_failure_reason": str(subscription_row.get("last_failure_reason") or "")[:300],
+            "superseded_cancel_status": superseded_cancel_status,
+            "superseded_cancel_pending": superseded_cancel_pending,
+            "last_reconciled_at": subscription_row.get("last_reconciled_at"),
+            "remaining_days": remaining_days,
+            "paid_access_active_through_period_end": paid_access_through_end,
+            "in_renewal_grace_window": in_renewal_grace,
+            "needs_reconciliation": needs_reconciliation,
+            "can_cancel": can_cancel,
+            "renewal_retry_in_progress": renewal_retry_in_progress,
         }
 
     plan = cat.get(plan_code, cat["FREE"])

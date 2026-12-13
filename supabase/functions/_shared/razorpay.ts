@@ -24,6 +24,15 @@ const RZP_SUBSCRIPTION_ID_RE = /^sub_[A-Za-z0-9]{6,64}$/;
 const RZP_INVOICE_ID_RE = /^inv_[A-Za-z0-9]{6,64}$/;
 const RZP_PLAN_ID_RE = /^plan_[A-Za-z0-9]{6,64}$/;
 const HEX_SHA256_RE = /^[0-9a-f]{64}$/i;
+const RZP_HOSTED_URL_RE = /^https:\/\/(rzp\.io|api\.razorpay\.com|pages\.razorpay\.com)\/[^\s"'<>]{1,460}$/;
+
+export function sanitizeRazorpayHostedUrl(raw: unknown): string | null {
+  const clean = normalizeEnvSecret(typeof raw === "string" ? raw : "");
+  if (!clean || clean.length > 512) {
+    return null;
+  }
+  return RZP_HOSTED_URL_RE.test(clean) ? clean : null;
+}
 
 function defaultEnv(): EnvReader {
   return Deno.env;
@@ -302,10 +311,14 @@ export type VerifiedSubscriptionChargeResult =
       amountMinor: number;
       currency: "INR";
       paymentStatus: "captured";
-      subscriptionStatus: "active";
+      subscriptionStatus: "active" | "completed";
       invoiceStatus: "paid";
       currentStartIso: string | null;
       currentEndIso: string | null;
+      nextBillingAtIso: string | null;
+      invoiceShortUrl: string | null;
+      paidCount: number;
+      remainingCount: number;
       paymentCreatedAtIso: string | null;
       method: string;
     }
@@ -321,14 +334,14 @@ export type VerifiedSubscriptionChargeResult =
     };
 
 /**
- * Authoritative multi-object Razorpay API verification required BEFORE any paid activation.
+ * Authoritative multi-object Razorpay API verification required BEFORE any paid activation or renewal.
  * Verifies ALL FIVE invariants directly from Razorpay's live REST API:
  *   1. Payment is `captured` (NEVER `authorized`!), currency === `INR`, amount === exact plan price,
  *      and payment references a real Razorpay `inv_*` invoice.
  *   2. Invoice is `paid`, belongs to the exact `subscription_id`, matches exact INR amount, and
  *      (when populated) matches `payment_id`.
- *   3. Subscription is `active` (NEVER `authenticated` or `created`!), matches exact `plan_id`,
- *      and has non-empty `notes.owner_id === expectedOwnerId`.
+ *   3. Subscription is `active` (or `completed` ONLY on verified renewal/reconciliation final cycle),
+ *      matches exact `plan_id`, and has non-empty `notes.owner_id === expectedOwnerId`.
  *   4. Distinguishes transient Razorpay 5xx/429/network outages (`retryable: true` -> HTTP 503)
  *      from definitive verification failures (`retryable: false` -> HTTP 402/403).
  */
@@ -343,6 +356,7 @@ export async function verifyCapturedSubscriptionChargeWithRazorpay(
     expectedAmountMinor: number;
     expectedOwnerId: string;
     expectedPlanCode?: string | null;
+    allowCompletedSubscription?: boolean;
   },
 ): Promise<VerifiedSubscriptionChargeResult> {
   const {
@@ -353,6 +367,7 @@ export async function verifyCapturedSubscriptionChargeWithRazorpay(
     expectedAmountMinor,
     expectedOwnerId,
     expectedPlanCode,
+    allowCompletedSubscription,
   } = params;
 
   if (
@@ -467,7 +482,7 @@ export async function verifyCapturedSubscriptionChargeWithRazorpay(
     };
   }
 
-  if (subStatus !== "active") {
+  if (subStatus !== "active" && !(Boolean(allowCompletedSubscription) && subStatus === "completed")) {
     return {
       ok: false,
       retryable: false,
@@ -565,6 +580,15 @@ export async function verifyCapturedSubscriptionChargeWithRazorpay(
     };
   }
 
+  const currentStartIso =
+    epochSecondsToIsoOrNull(subData.current_start) || epochSecondsToIsoOrNull(invData.billing_start);
+  const currentEndIso =
+    epochSecondsToIsoOrNull(subData.current_end) || epochSecondsToIsoOrNull(invData.billing_end);
+  const nextBillingAtIso =
+    subStatus === "completed"
+      ? null
+      : epochSecondsToIsoOrNull(subData.charge_at) || currentEndIso;
+
   return {
     ok: true,
     paymentId,
@@ -574,11 +598,175 @@ export async function verifyCapturedSubscriptionChargeWithRazorpay(
     amountMinor: expectedAmountMinor,
     currency: "INR",
     paymentStatus: "captured",
-    subscriptionStatus: "active",
+    subscriptionStatus: subStatus === "completed" ? "completed" : "active",
     invoiceStatus: "paid",
-    currentStartIso: epochSecondsToIsoOrNull(subData.current_start),
-    currentEndIso: epochSecondsToIsoOrNull(subData.current_end),
+    currentStartIso,
+    currentEndIso,
+    nextBillingAtIso,
+    invoiceShortUrl: sanitizeRazorpayHostedUrl(invData.short_url),
+    paidCount: Number.isFinite(Number(subData.paid_count)) ? Math.max(0, Math.trunc(Number(subData.paid_count))) : 0,
+    remainingCount: Number.isFinite(Number(subData.remaining_count)) ? Math.max(0, Math.trunc(Number(subData.remaining_count))) : 0,
     paymentCreatedAtIso: epochSecondsToIsoOrNull(payData.created_at ?? invData.paid_at),
     method: String(payData.method || "").trim(),
   };
+}
+
+export type CancelRazorpaySubscriptionResult =
+  | {
+      ok: true;
+      subscriptionId: string;
+      providerStatus: string;
+      alreadyCanceled: boolean;
+      currentEndIso: string | null;
+      endedAtIso: string | null;
+    }
+  | {
+      ok: false;
+      retryable: boolean;
+      status: number;
+      errorCode: string;
+      error: string;
+    };
+
+/**
+ * Cancels a Razorpay subscription via `POST /v1/subscriptions/{id}/cancel`.
+ * Supports `cancel_at_cycle_end: 1` (end of current billing period) and `0` (immediate).
+ * Treats already-cancelled/completed subscriptions idempotently as canceled.
+ */
+export async function cancelRazorpaySubscription(
+  keyId: string,
+  keySecret: string,
+  subscriptionId: string,
+  cancelAtCycleEnd: boolean,
+): Promise<CancelRazorpaySubscriptionResult> {
+  const cleanSub = normalizeEnvSecret(subscriptionId);
+  if (!isValidRazorpaySubscriptionId(cleanSub)) {
+    return {
+      ok: false,
+      retryable: false,
+      status: 400,
+      errorCode: "INVALID_SUBSCRIPTION_ID",
+      error: "Valid Razorpay subscription ID is required.",
+    };
+  }
+
+  const resp = await razorpayApiRequest(
+    "POST",
+    `/subscriptions/${encodeURIComponent(cleanSub)}/cancel`,
+    keyId,
+    keySecret,
+    { cancel_at_cycle_end: cancelAtCycleEnd ? 1 : 0 },
+  );
+
+  if (resp.ok) {
+    const provStatus = String(resp.data.status || (cancelAtCycleEnd ? "active" : "cancelled"))
+      .trim()
+      .toUpperCase();
+    return {
+      ok: true,
+      subscriptionId: cleanSub,
+      providerStatus: provStatus || "CANCELLED",
+      alreadyCanceled: false,
+      currentEndIso: epochSecondsToIsoOrNull(resp.data.current_end),
+      endedAtIso: epochSecondsToIsoOrNull(resp.data.ended_at),
+    };
+  }
+
+  const errObj = (resp.data.error as Record<string, unknown> | undefined) || {};
+  const errDesc = String(errObj.description || "Unable to cancel Razorpay subscription.");
+  const lowerDesc = errDesc.toLowerCase();
+  if (
+    resp.status === 400 &&
+    (lowerDesc.includes("already cancelled") ||
+      lowerDesc.includes("already canceled") ||
+      lowerDesc.includes("already completed") ||
+      lowerDesc.includes("cannot be cancelled") ||
+      lowerDesc.includes("not cancellable"))
+  ) {
+    // Confirm live state from Razorpay to ensure we don't mask a real error
+    const check = await razorpayApiRequest("GET", `/subscriptions/${encodeURIComponent(cleanSub)}`, keyId, keySecret);
+    const liveSt = String(check.data.status || "").trim().toLowerCase();
+    if (check.ok && (liveSt === "cancelled" || liveSt === "completed" || liveSt === "expired")) {
+      return {
+        ok: true,
+        subscriptionId: cleanSub,
+        providerStatus: liveSt.toUpperCase(),
+        alreadyCanceled: true,
+        currentEndIso: epochSecondsToIsoOrNull(check.data.current_end),
+        endedAtIso: epochSecondsToIsoOrNull(check.data.ended_at),
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    retryable: resp.retryable,
+    status: resp.retryable ? 503 : 502,
+    errorCode: String(errObj.code || "RAZORPAY_CANCEL_FAILED").slice(0, 80),
+    error: errDesc.slice(0, 260),
+  };
+}
+
+export async function fetchRazorpaySubscriptionAndInvoices(
+  keyId: string,
+  keySecret: string,
+  subscriptionId: string,
+): Promise<
+  | {
+      ok: true;
+      subscription: Record<string, unknown>;
+      invoices: Record<string, unknown>[];
+    }
+  | {
+      ok: false;
+      retryable: boolean;
+      status: number;
+      errorCode: string;
+      error: string;
+    }
+> {
+  const cleanSub = normalizeEnvSecret(subscriptionId);
+  if (!isValidRazorpaySubscriptionId(cleanSub)) {
+    return {
+      ok: false,
+      retryable: false,
+      status: 400,
+      errorCode: "INVALID_SUBSCRIPTION_ID",
+      error: "Valid Razorpay subscription ID is required.",
+    };
+  }
+
+  const [subResp, invResp] = await Promise.all([
+    razorpayApiRequest("GET", `/subscriptions/${encodeURIComponent(cleanSub)}`, keyId, keySecret),
+    razorpayApiRequest("GET", `/invoices?subscription_id=${encodeURIComponent(cleanSub)}&count=10`, keyId, keySecret),
+  ]);
+
+  if (!subResp.ok) {
+    return {
+      ok: false,
+      retryable: subResp.retryable,
+      status: subResp.retryable ? 503 : 502,
+      errorCode: subResp.retryable ? "PROVIDER_VERIFICATION_UNAVAILABLE" : "RAZORPAY_SUBSCRIPTION_FETCH_FAILED",
+      error: "Unable to fetch live subscription state from Razorpay.",
+    };
+  }
+
+  if (!invResp.ok) {
+    return {
+      ok: false,
+      retryable: invResp.retryable,
+      status: invResp.retryable ? 503 : 502,
+      errorCode: invResp.retryable ? "PROVIDER_VERIFICATION_UNAVAILABLE" : "RAZORPAY_INVOICE_FETCH_FAILED",
+      error: invResp.retryable
+        ? "Razorpay invoice listing temporarily unavailable. Reconciliation deferred safely."
+        : "Unable to fetch subscription invoices from Razorpay.",
+    };
+  }
+
+  const rawItems = Array.isArray(invResp.data.items) ? invResp.data.items : [];
+  const invoices = rawItems.filter(
+    (item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item)),
+  );
+
+  return { ok: true, subscription: subResp.data, invoices };
 }

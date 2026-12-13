@@ -21,6 +21,15 @@
 
 <div id="billing-over-quota-banner" class="forensic-alert error" style="display:none; margin-bottom: 1.1rem;" role="alert"></div>
 
+<!-- In-App Billing Notifications -->
+<section class="shadow-box" id="bill-notifications-section" style="display:none; margin-bottom: 1.15rem;" aria-live="polite">
+    <div class="panel-header panel-header-flex">
+        <span><span class="panel-icon">◉</span> BILLING NOTIFICATIONS</span>
+        <span class="demo-pill" id="bill-notif-count-pill">0 UNREAD</span>
+    </div>
+    <div class="cloud-panel-body" id="bill-notifications-list"></div>
+</section>
+
 <!-- Plan & Usage KPI Strip -->
 <section class="kpi-section">
     <div class="kpi-grid kpi-grid-4">
@@ -101,6 +110,63 @@
     </div>
 </section>
 
+<!-- Manage Subscription & Billing Lifecycle Panel -->
+<section class="shadow-box" id="bill-lifecycle-section" style="margin-top: 1.25rem;">
+    <div class="panel-header panel-header-flex">
+        <span><span class="panel-icon">⏱</span> MANAGE SUBSCRIPTION &amp; BILLING CYCLE</span>
+        <span class="demo-pill" id="bill-lifecycle-badge">LOADING...</span>
+    </div>
+    <div class="cloud-panel-body">
+        <div id="bill-retry-callout" class="billing-retry-callout" style="display:none;" role="alert">
+            <div class="billing-retry-head" id="bill-retry-title">RENEWAL PAYMENT RETRY ACTIVE</div>
+            <div class="billing-retry-desc" id="bill-retry-desc"></div>
+            <div class="billing-retry-actions" id="bill-retry-actions"></div>
+        </div>
+        <div class="billing-lifecycle-grid">
+            <div class="kv-list">
+                <div class="kv-row">
+                    <span class="kv-k">CURRENT BILLING PERIOD:</span>
+                    <span class="kv-v" id="bill-period-range">--</span>
+                </div>
+                <div class="kv-row">
+                    <span class="kv-k">NEXT RENEWAL DATE:</span>
+                    <span class="kv-v" id="bill-next-renewal">--</span>
+                </div>
+                <div class="kv-row">
+                    <span class="kv-k">CANCELLATION STATUS:</span>
+                    <span class="kv-v" id="bill-cancel-status">--</span>
+                </div>
+            </div>
+            <div class="kv-list">
+                <div class="kv-row">
+                    <span class="kv-k">PROVIDER SYNC STATUS:</span>
+                    <span class="kv-v" id="bill-provider-status">--</span>
+                </div>
+                <div class="kv-row">
+                    <span class="kv-k">REMAINING PAID ACCESS:</span>
+                    <span class="kv-v" id="bill-remaining-access">--</span>
+                </div>
+                <div class="kv-row">
+                    <span class="kv-k">COMPLETED RENEWALS:</span>
+                    <span class="kv-v" id="bill-renewal-count">0</span>
+                </div>
+            </div>
+        </div>
+        <div class="billing-lifecycle-actions">
+            {% if razorpay_test_mode_enabled %}
+            <button type="button" id="btn-open-cancel-modal" class="pub-btn billing-danger-btn" disabled>
+                CANCEL SUBSCRIPTION
+            </button>
+            <button type="button" id="btn-reconcile-billing" class="pub-btn pub-btn-cyan">
+                SYNC BILLING STATUS
+            </button>
+            {% else %}
+            <span class="panel-sub-note">Subscription management actions activate once Razorpay billing is enabled.</span>
+            {% endif %}
+        </div>
+    </div>
+</section>
+
 <!-- Razorpay Test-Mode Subscription Checkout -->
 <section class="shadow-box" style="margin-top: 1.25rem;" id="bill-checkout-section" data-razorpay-test-mode="{{ 'true' if razorpay_test_mode_enabled else 'false' }}">
     <div class="panel-header panel-header-flex">
@@ -135,6 +201,7 @@
                     <span class="billing-checkout-price">₹999 / month</span>
                 </div>
                 <p class="billing-checkout-desc">20 active devices · 30-day telemetry · Full forensics &amp; fleet reliability analytics</p>
+                <div id="bill-upgrade-disclosure" class="billing-upgrade-disclosure" style="display:none;"></div>
                 <button type="button" id="btn-checkout-business" class="pub-btn pub-btn-primary billing-checkout-btn" data-checkout-plan="BUSINESS">
                     START TEST CHECKOUT — BUSINESS (₹999/mo)
                 </button>
@@ -147,11 +214,41 @@
             <div class="kv-row"><span class="kv-k">EST. STORAGE / DEVICE:</span><span class="kv-v" id="bill-storage-est">--</span></div>
         </div>
         <div class="state-box empty-state" style="margin-top: 0.9rem;">
-            Real payment checkout is intentionally disabled during Closed Beta. Paid plans launch after Phase 6B staging verification.
+            Real payment checkout is intentionally disabled during Closed Beta. Paid plans launch after Phase 6C staging verification.
         </div>
         {% endif %}
     </div>
 </section>
+
+<!-- Explicit Cancellation Confirmation Modal -->
+<div id="bill-cancel-modal" class="billing-modal-backdrop" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="bill-cancel-modal-title">
+    <div class="billing-modal-dialog shadow-box">
+        <div class="panel-header panel-header-flex">
+            <span id="bill-cancel-modal-title"><span class="panel-icon">⚠</span> CONFIRM SUBSCRIPTION CANCELLATION</span>
+            <button type="button" id="btn-close-cancel-modal" class="pub-btn billing-modal-close" aria-label="Close cancellation dialog">✕</button>
+        </div>
+        <div class="cloud-panel-body">
+            <p class="billing-modal-copy" id="bill-cancel-modal-summary">
+                Auto-renewal will be disabled at the end of your current paid billing period.
+            </p>
+            <div class="kv-list" style="margin-bottom: 0.9rem;">
+                <div class="kv-row"><span class="kv-k">PAID ACCESS REMAINS ACTIVE UNTIL:</span><span class="kv-v" id="bill-cancel-until">--</span></div>
+                <div class="kv-row"><span class="kv-k">PLAN AFTER PERIOD ENDS:</span><span class="kv-v" id="bill-cancel-target">FREE</span></div>
+                <div class="kv-row"><span class="kv-k">CUSTOMER DATA POLICY:</span><span class="kv-v" style="color: var(--accent-green);">ZERO DATA DELETED (PRESERVED SAFELY)</span></div>
+            </div>
+            <label class="billing-confirm-check" for="chk-confirm-cancel">
+                <input type="checkbox" id="chk-confirm-cancel">
+                <span id="bill-cancel-confirm-label">I confirm I want to cancel automatic renewal at the end of my paid billing period.</span>
+            </label>
+            <div class="billing-modal-actions">
+                <button type="button" id="btn-keep-subscription" class="pub-btn">KEEP SUBSCRIPTION</button>
+                <button type="button" id="btn-confirm-cancel-sub" class="pub-btn billing-danger-btn" disabled>
+                    CONFIRM CANCEL AT PERIOD END
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
 
 <!-- Payment History & Immutable Subscription Audit Trail -->
 <section class="cloud-two-col" style="margin-top: 1.25rem;">
@@ -181,5 +278,5 @@
 {% if razorpay_test_mode_enabled %}
 <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
 {% endif %}
-<script src="/static/js/cloud_billing.js?v=6.5"></script>
+<script src="/static/js/cloud_billing.js?v=6.6"></script>
 {% endblock %}

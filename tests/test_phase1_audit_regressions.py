@@ -17,6 +17,8 @@ from agent.detector import (
     AnomalyDetector,
 )
 from agent.sync_buffer import OfflineSyncBuffer
+from cloud.config import CloudConfig
+from cloud.supabase_client import SupabaseClient
 
 
 class TestPhase1AuditRegressions(unittest.TestCase):
@@ -24,7 +26,21 @@ class TestPhase1AuditRegressions(unittest.TestCase):
         self.tmpdir = tempfile.TemporaryDirectory()
         self.db_path = os.path.join(self.tmpdir.name, "audit_regressions.db")
         self.identity_file = os.path.join(self.tmpdir.name, "device_identity.json")
-        self.flask_app = app_module.create_app(db_path=self.db_path)
+        # Explicitly isolate offline local workstation tests from APP_MODE / FORCE_HTTPS / .env
+        isolated_client = SupabaseClient(
+            CloudConfig(
+                supabase_url="",
+                supabase_publishable_key="",
+                app_base_url="http://127.0.0.1:5000",
+                app_mode="local",
+                force_https=False,
+            )
+        )
+        self.flask_app = app_module.create_app(
+            db_path=self.db_path,
+            cloud_client=isolated_client,
+            app_mode="local",
+        )
         self.client = self.flask_app.test_client()
 
     def tearDown(self):

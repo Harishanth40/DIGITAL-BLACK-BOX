@@ -156,6 +156,12 @@ class CloudConfig:
             return ""
         return f"{self.supabase_url}/functions/v1/billing-checkout"
 
+    @property
+    def billing_lifecycle_endpoint(self) -> str:
+        if not self.supabase_url:
+            return ""
+        return f"{self.supabase_url}/functions/v1/billing-lifecycle"
+
     @classmethod
     def from_env(
         cls,

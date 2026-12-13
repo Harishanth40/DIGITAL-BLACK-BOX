@@ -15,6 +15,7 @@
 import {
   assertNonProductionTestBillingEnv,
   assertRazorpayTestModeKey,
+  cancelRazorpaySubscription,
   isValidHexSha256,
   isValidRazorpayPaymentId,
   isValidRazorpayPlanId,
@@ -144,6 +145,33 @@ Deno.serve(async (req: Request) => {
           {
             error: `Your account already has an active ${planCode} subscription.`,
             error_code: "PLAN_ALREADY_ACTIVE",
+          },
+          409,
+        );
+      }
+      if (msg.includes("RENEWAL_RETRY_IN_PROGRESS")) {
+        return jsonResponse(
+          {
+            error: `Your ${planCode} subscription is currently in Razorpay's automatic payment retry window. Use the Retry Payment / Update Method link on your Billing Dashboard instead of creating a duplicate subscription.`,
+            error_code: "RENEWAL_RETRY_IN_PROGRESS",
+          },
+          409,
+        );
+      }
+      if (msg.includes("DOWNGRADE_USE_CANCELLATION")) {
+        return jsonResponse(
+          {
+            error: "Your BUSINESS plan is currently active. Cancel auto-renewal at period end before subscribing to a lower tier so you are never double-charged.",
+            error_code: "DOWNGRADE_USE_CANCELLATION",
+          },
+          409,
+        );
+      }
+      if (msg.includes("SUPERSEDED_CANCEL_PENDING")) {
+        return jsonResponse(
+          {
+            error: "Finalizing cancellation of your previous Razorpay subscription to prevent duplicate billing. Click 'Sync Billing Status' and retry shortly.",
+            error_code: "SUPERSEDED_CANCEL_PENDING",
           },
           409,
         );
@@ -440,9 +468,9 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    // 2D. Atomically persist verified payment + invoice + activate plan + write audit trail
+    // 2D. Atomically persist verified payment + invoice + activate/upgrade plan + write audit & notification
     const { data: actRows, error: actErr } = await admin.rpc(
-      "verify_and_activate_razorpay_payment",
+      "apply_razorpay_verified_charge_v2",
       {
         p_owner_id: userId,
         p_plan_code: ownedTx.plan_code,
@@ -456,6 +484,9 @@ Deno.serve(async (req: Request) => {
         p_provider_status_verified: true,
         p_current_period_start: chargeCheck.currentStartIso,
         p_current_period_end: chargeCheck.currentEndIso,
+        p_next_billing_at: chargeCheck.nextBillingAtIso,
+        p_provider_status: chargeCheck.subscriptionStatus.toUpperCase(),
+        p_invoice_short_url: chargeCheck.invoiceShortUrl,
         p_event_created_at: chargeCheck.paymentCreatedAtIso,
         p_actor_type: "SYSTEM",
         p_actor_id: "billing-checkout",
@@ -464,6 +495,7 @@ Deno.serve(async (req: Request) => {
           subscription_status: chargeCheck.subscriptionStatus,
           invoice_status: chargeCheck.invoiceStatus,
           method: chargeCheck.method,
+          paid_count: chargeCheck.paidCount,
         },
       },
     );
@@ -500,7 +532,32 @@ Deno.serve(async (req: Request) => {
       subscription_status: string;
       payment_status: string;
       already_processed: boolean;
+      transaction_kind?: string;
+      superseded_subscription_id?: string | null;
+      renewal_count?: number;
     };
+
+    // 2E. Zero-double-charge guarantee: if this verified charge upgraded/replaced an existing
+    //     Razorpay subscription (e.g., PRO -> BUSINESS), immediately cancel the superseded subscription!
+    let supersededCanceled = false;
+    const supersededSubId = String(act.superseded_subscription_id || "").trim();
+    if (isValidRazorpaySubscriptionId(supersededSubId)) {
+      const supRes = await cancelRazorpaySubscription(
+        keyCheck.keyId,
+        razorpayKeySecret,
+        supersededSubId,
+        false,
+      );
+      supersededCanceled = supRes.ok;
+      await admin.rpc("mark_superseded_subscription_canceled", {
+        p_owner_id: userId,
+        p_superseded_subscription_id: supersededSubId,
+        p_canceled: supRes.ok,
+        p_note: supRes.ok
+          ? `Superseded subscription canceled immediately after verified ${act.plan_code} capture`
+          : supRes.error,
+      });
+    }
 
     return jsonResponse({
       verified: true,
@@ -509,9 +566,18 @@ Deno.serve(async (req: Request) => {
       plan_code: act.plan_code,
       subscription_status: act.subscription_status,
       payment_status: act.payment_status,
+      transaction_kind: act.transaction_kind || "INITIAL",
       provider_payment_id: chargeCheck.paymentId,
       provider_invoice_id: chargeCheck.invoiceId,
       provider_subscription_id: chargeCheck.subscriptionId,
+      next_billing_at: chargeCheck.nextBillingAtIso,
+      renewal_count: Number(act.renewal_count || 0),
+      superseded_subscription_canceled: supersededCanceled,
+      superseded_cancel_status: supersededSubId
+        ? supersededCanceled
+          ? "CANCELED"
+          : "RETRY_PENDING"
+        : "NONE",
       already_processed: Boolean(act.already_processed),
     });
   }

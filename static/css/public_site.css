@@ -1030,6 +1030,238 @@ body.public-site-body {
     }
 }
 
+/* ---------------- Phase 6C Subscription Lifecycle, Cancel Modal & Notifications ---------------- */
+.billing-lifecycle-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+}
+
+.billing-lifecycle-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.7rem;
+    align-items: center;
+    margin-top: 1rem;
+    padding-top: 0.85rem;
+    border-top: 1px solid var(--border-color);
+}
+
+.billing-danger-btn {
+    border-color: rgba(239, 68, 68, 0.55);
+    color: #fca5a5;
+    background: rgba(239, 68, 68, 0.08);
+}
+
+.billing-danger-btn:hover:not(:disabled) {
+    border-color: var(--accent-red);
+    background: rgba(239, 68, 68, 0.2);
+    color: #ffffff;
+}
+
+.billing-danger-btn:disabled,
+.billing-danger-btn:disabled:hover,
+.billing-danger-btn:disabled:focus,
+.billing-danger-btn:disabled:active {
+    cursor: not-allowed;
+    background: #141a22;
+    border-color: var(--border-color);
+    color: var(--text-muted);
+    opacity: 0.52;
+    box-shadow: none;
+    transform: none;
+    transition: none;
+}
+
+.billing-retry-callout {
+    border: 1px solid rgba(245, 158, 11, 0.6);
+    background: rgba(245, 158, 11, 0.09);
+    padding: 0.85rem 1rem;
+    margin-bottom: 1rem;
+}
+
+.billing-retry-callout.halted {
+    border-color: rgba(239, 68, 68, 0.65);
+    background: rgba(239, 68, 68, 0.1);
+}
+
+.billing-retry-head {
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    font-weight: 700;
+    letter-spacing: 0.7px;
+    color: var(--accent-amber);
+    margin-bottom: 0.3rem;
+}
+
+.billing-retry-callout.halted .billing-retry-head {
+    color: var(--accent-red);
+}
+
+.billing-retry-desc {
+    font-size: 0.82rem;
+    line-height: 1.45;
+    color: var(--text-secondary);
+}
+
+.billing-retry-actions {
+    margin-top: 0.65rem;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+}
+
+.billing-upgrade-disclosure {
+    font-size: 0.76rem;
+    line-height: 1.45;
+    color: var(--text-secondary);
+    border-left: 2px solid var(--accent-cyan);
+    padding: 0.45rem 0.65rem;
+    background: rgba(0, 210, 255, 0.05);
+}
+
+.billing-notif-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+}
+
+.billing-notif-item {
+    border: 1px solid var(--border-color);
+    background: rgba(9, 14, 21, 0.9);
+    padding: 0.72rem 0.9rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 0.85rem;
+}
+
+.billing-notif-item.unread {
+    border-color: var(--border-highlight);
+}
+
+.billing-notif-item.sev-warning {
+    border-left: 3px solid var(--accent-amber);
+}
+
+.billing-notif-item.sev-error {
+    border-left: 3px solid var(--accent-red);
+}
+
+.billing-notif-item.sev-info {
+    border-left: 3px solid var(--accent-cyan);
+}
+
+.billing-notif-content {
+    min-width: 0;
+    flex: 1;
+}
+
+.billing-notif-title {
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    color: var(--text-primary);
+}
+
+.billing-notif-msg {
+    font-size: 0.8rem;
+    line-height: 1.42;
+    color: var(--text-secondary);
+    margin-top: 0.2rem;
+}
+
+.billing-notif-meta {
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    color: var(--text-muted);
+    margin-top: 0.3rem;
+}
+
+.billing-notif-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    align-items: center;
+    flex-shrink: 0;
+}
+
+.billing-notif-btn {
+    padding: 0.28rem 0.58rem;
+    font-size: 0.7rem;
+}
+
+.billing-receipt-link {
+    color: var(--accent-cyan);
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    text-decoration: underline;
+    margin-left: 0.45rem;
+}
+
+.billing-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    background: rgba(4, 7, 11, 0.82);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+}
+
+.billing-modal-dialog {
+    width: 100%;
+    max-width: 540px;
+    background: #0b1017;
+    border: 1px solid rgba(239, 68, 68, 0.55);
+}
+
+.billing-modal-close {
+    padding: 0.2rem 0.55rem;
+    font-size: 0.76rem;
+}
+
+.billing-modal-copy {
+    font-size: 0.86rem;
+    line-height: 1.5;
+    color: var(--text-secondary);
+    margin-bottom: 0.85rem;
+}
+
+.billing-confirm-check {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.6rem;
+    font-size: 0.82rem;
+    line-height: 1.45;
+    color: var(--text-primary);
+    cursor: pointer;
+    margin-bottom: 1rem;
+}
+
+.billing-confirm-check input[type="checkbox"] {
+    margin-top: 0.22rem;
+    accent-color: var(--accent-red);
+}
+
+.billing-modal-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.65rem;
+}
+
+@media (max-width: 780px) {
+    .billing-lifecycle-grid {
+        grid-template-columns: 1fr;
+    }
+    .billing-notif-item {
+        flex-direction: column;
+    }
+}
+
 /* ---------------- Responsive Breakpoints ---------------- */
 @media (max-width: 980px) {
     .pub-hero-grid,

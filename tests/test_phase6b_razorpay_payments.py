@@ -340,6 +340,18 @@ class MockPhase6BRazorpayBackend(MockPhase6ASupabaseBackend):
             ),
             None,
         )
+        if tx is None and not sub_id and pay_id:
+            tx = next(
+                (
+                    t
+                    for t in reversed(self.payment_transactions)
+                    if t["owner_id"] == owner_id
+                    and t["plan_code"] == plan_code
+                    and not t.get("provider_payment_id")
+                    and t["status"] in ("CREATED", "PENDING")
+                ),
+                None,
+            )
         if tx is None and sub_id:
             if pay_id:
                 prev_unlinked = next(
@@ -373,6 +385,23 @@ class MockPhase6BRazorpayBackend(MockPhase6ASupabaseBackend):
                     prev_failed["provider_invoice_id"] = prev_failed.get("provider_invoice_id") or inv_id
                     prev_failed["updated_at"] = now_iso
                     return prev_failed["id"], "FAILED"
+        elif tx is None and not sub_id and pay_id:
+            prev_unlinked_plan = next(
+                (
+                    t
+                    for t in reversed(self.payment_transactions)
+                    if t["owner_id"] == owner_id
+                    and t["plan_code"] == plan_code
+                    and not t.get("provider_payment_id")
+                    and t["status"] == "FAILED"
+                ),
+                None,
+            )
+            if prev_unlinked_plan is not None:
+                prev_unlinked_plan["provider_payment_id"] = pay_id
+                prev_unlinked_plan["provider_invoice_id"] = prev_unlinked_plan.get("provider_invoice_id") or inv_id
+                prev_unlinked_plan["updated_at"] = now_iso
+                return prev_unlinked_plan["id"], "FAILED"
         if tx is not None:
             tx.update(
                 {

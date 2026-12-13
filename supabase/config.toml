@@ -25,6 +25,10 @@ verify_jwt = false
 # Authenticated customers present `apikey` + `Authorization: Bearer <user_jwt>` verified inside the function via Supabase Auth.
 verify_jwt = false
 
+[functions.billing-lifecycle]
+# Authenticated customers present `apikey` + `Authorization: Bearer <user_jwt>` verified inside the function via Supabase Auth.
+verify_jwt = false
+
 [functions.razorpay-webhook]
 # Razorpay webhook deliveries authenticate via X-Razorpay-Signature HMAC-SHA256 over raw body bytes.
 verify_jwt = false

@@ -1,7 +1,9 @@
+from datetime import datetime, timezone
 from functools import wraps
 import hmac
 import json
 import math
+import re
 import secrets
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -30,6 +32,8 @@ from cloud.dashboard import (
     resolve_time_range,
 )
 from cloud.payments import (
+    build_upgrade_quote,
+    format_billing_notification_for_ui,
     format_payment_transaction_for_ui,
     is_valid_hex_sha256,
     is_valid_razorpay_payment_id,
@@ -60,6 +64,11 @@ from cloud.subscriptions import (
     resolve_user_entitlements,
 )
 from cloud.supabase_client import SupabaseClient, SupabaseError
+
+_UUID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    re.IGNORECASE,
+)
 
 SESSION_KEY = "cloud_auth"
 CSRF_KEY = "csrf_token"
@@ -798,20 +807,42 @@ def create_cloud_blueprint() -> Blueprint:
         try:
             devices = client.list_devices(token)
             entitlement, catalog = _resolve_account_entitlements(token, user_id, devices=devices)
-            audit_logs = client.list_subscription_audit_logs(token, limit=15)
-            raw_txs = client.list_payment_transactions(token, limit=25)
-            payment_transactions = [format_payment_transaction_for_ui(tx) for tx in raw_txs]
-            cur_plan = catalog.get(entitlement["plan_code"], catalog["FREE"])
-            capacity_est = estimate_plan_storage_and_capacity(cur_plan)
             rzp_test_enabled = bool(
                 client.config.razorpay_test_mode_enabled
                 and client.config.billing_environment != "production"
+            )
+            # Best-effort lazy reconciliation when overdue or in active retry state (rate-limited)
+            sub_info = entitlement.get("subscription") or {}
+            if rzp_test_enabled and sub_info.get("needs_reconciliation"):
+                allowed_rec, _ = _check_rate_limit(
+                    "billing_auto_reconcile", limit=1, window_seconds=300, subject=user_id
+                )
+                if allowed_rec:
+                    try:
+                        client.reconcile_razorpay_subscription(token)
+                        entitlement, catalog = _resolve_account_entitlements(
+                            token, user_id, devices=devices
+                        )
+                    except SupabaseError:
+                        pass
+            audit_logs = client.list_subscription_audit_logs(token, limit=15)
+            raw_txs = client.list_payment_transactions(token, limit=25)
+            payment_transactions = [format_payment_transaction_for_ui(tx) for tx in raw_txs]
+            raw_notifs = client.list_billing_notifications(token, limit=20)
+            notifications = [format_billing_notification_for_ui(n) for n in raw_notifs]
+            unread_notif_count = sum(1 for n in notifications if not n.get("is_read"))
+            cur_plan = catalog.get(entitlement["plan_code"], catalog["FREE"])
+            capacity_est = estimate_plan_storage_and_capacity(cur_plan)
+            upgrade_quote = (
+                build_upgrade_quote(entitlement, catalog)
+                if entitlement.get("plan_code") != "BUSINESS"
+                else None
             )
             return jsonify(
                 {
                     "is_mock_billing": not rzp_test_enabled,
                     "billing_environment": client.config.billing_environment,
-                    "payments_enabled": False,  # Real live payments remain disabled in Phase 6B
+                    "payments_enabled": False,  # Real live payments remain disabled
                     "payments_test_mode_enabled": rzp_test_enabled,
                     "payment_provider": "RAZORPAY_TEST" if rzp_test_enabled else "DISABLED",
                     "beta_complimentary_protected": bool(entitlement.get("beta_grandfathered")),
@@ -823,7 +854,10 @@ def create_cloud_blueprint() -> Blueprint:
                     "entitlement": entitlement,
                     "plans": ordered_plans(catalog),
                     "capacity_estimate": capacity_est,
+                    "upgrade_quote": upgrade_quote,
                     "payment_transactions": payment_transactions,
+                    "notifications": notifications,
+                    "unread_notification_count": unread_notif_count,
                     "mock_invoices": [],
                     "audit_logs": audit_logs,
                 }
@@ -1037,6 +1071,171 @@ def create_cloud_blueprint() -> Blueprint:
                 jsonify({"error": exc.message, "error_code": exc.error_code or "FAILURE_RECORD_ERROR"}),
                 exc.status_code,
             )
+
+    @bp.route("/api/cloud/billing/subscription/cancel", methods=["POST"])
+    @cloud_login_required(api=True)
+    def api_cloud_billing_subscription_cancel():
+        if not _validate_csrf():
+            return jsonify({"error": "Invalid CSRF token."}), 400
+        auth_session = get_valid_cloud_session()
+        assert auth_session is not None
+        client = _get_client()
+        if client.config.billing_environment == "production":
+            return (
+                jsonify(
+                    {
+                        "error": "Test-mode subscription management is blocked in production environments.",
+                        "error_code": "TEST_PAYMENTS_BLOCKED_IN_PRODUCTION",
+                    }
+                ),
+                403,
+            )
+        if not client.config.razorpay_test_mode_enabled:
+            return (
+                jsonify(
+                    {
+                        "error": "Razorpay test-mode subscription management is disabled in this environment.",
+                        "error_code": "PAYMENTS_DISABLED",
+                    }
+                ),
+                503,
+            )
+        user_id = auth_session["user"]["id"]
+        allowed, retry_after = _check_rate_limit(
+            "billing_subscription_cancel", limit=5, window_seconds=300, subject=user_id
+        )
+        if not allowed:
+            return (
+                jsonify({"error": "Too many cancellation requests. Please retry shortly."}),
+                429,
+                {"Retry-After": str(retry_after)},
+            )
+        raw_json = request.get_json(silent=True)
+        body = raw_json if isinstance(raw_json, dict) else {}
+        if body.get("confirm_cancel") is not True:
+            return (
+                jsonify(
+                    {
+                        "error": "Explicit user confirmation (confirm_cancel=true) is required to cancel.",
+                        "error_code": "CONFIRMATION_REQUIRED",
+                    }
+                ),
+                400,
+            )
+        reason = str(body.get("reason") or "").strip()[:200]
+        try:
+            result = client.cancel_razorpay_subscription(
+                auth_session["access_token"],
+                confirm_cancel=True,
+                reason=reason,
+            )
+            return jsonify(result), 200
+        except SupabaseError as exc:
+            return (
+                jsonify({"error": exc.message, "error_code": exc.error_code or "SUBSCRIPTION_CANCEL_ERROR"}),
+                exc.status_code,
+            )
+
+    @bp.route("/api/cloud/billing/subscription/reconcile", methods=["POST"])
+    @cloud_login_required(api=True)
+    def api_cloud_billing_subscription_reconcile():
+        if not _validate_csrf():
+            return jsonify({"error": "Invalid CSRF token."}), 400
+        auth_session = get_valid_cloud_session()
+        assert auth_session is not None
+        client = _get_client()
+        if client.config.billing_environment == "production":
+            return (
+                jsonify(
+                    {
+                        "error": "Test-mode reconciliation is blocked in production environments.",
+                        "error_code": "TEST_PAYMENTS_BLOCKED_IN_PRODUCTION",
+                    }
+                ),
+                403,
+            )
+        if not client.config.razorpay_test_mode_enabled:
+            return (
+                jsonify(
+                    {
+                        "error": "Razorpay test-mode reconciliation is disabled in this environment.",
+                        "error_code": "PAYMENTS_DISABLED",
+                    }
+                ),
+                503,
+            )
+        user_id = auth_session["user"]["id"]
+        allowed, retry_after = _check_rate_limit(
+            "billing_subscription_reconcile", limit=6, window_seconds=300, subject=user_id
+        )
+        if not allowed:
+            return (
+                jsonify({"error": "Too many billing sync requests. Please wait a few minutes."}),
+                429,
+                {"Retry-After": str(retry_after)},
+            )
+        try:
+            result = client.reconcile_razorpay_subscription(auth_session["access_token"])
+            return jsonify(result), 200
+        except SupabaseError as exc:
+            return (
+                jsonify({"error": exc.message, "error_code": exc.error_code or "RECONCILIATION_ERROR"}),
+                exc.status_code,
+            )
+
+    @bp.route("/api/cloud/billing/notifications/<notification_id>/read", methods=["POST"])
+    @cloud_login_required(api=True)
+    def api_cloud_billing_notification_read(notification_id: str):
+        if not _validate_csrf():
+            return jsonify({"error": "Invalid CSRF token."}), 400
+        if not _UUID_RE.match(str(notification_id or "").strip()):
+            return jsonify({"error": "Invalid notification identifier."}), 400
+        auth_session = get_valid_cloud_session()
+        assert auth_session is not None
+        user_id = auth_session["user"]["id"]
+        allowed, retry_after = _check_rate_limit(
+            "billing_notif_read", limit=30, window_seconds=60, subject=user_id
+        )
+        if not allowed:
+            return (
+                jsonify({"error": "Too many requests."}),
+                429,
+                {"Retry-After": str(retry_after)},
+            )
+        client = _get_client()
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        try:
+            updated = client.mark_billing_notification_read(
+                auth_session["access_token"], notification_id.strip(), now_iso
+            )
+            if not updated:
+                return jsonify({"error": "Notification not found."}), 404
+            return jsonify({"ok": True, "id": updated.get("id"), "read_at": updated.get("read_at")}), 200
+        except SupabaseError as exc:
+            return jsonify({"error": exc.message}), exc.status_code
+
+    @bp.route("/api/cloud/billing/upgrade-quote", methods=["GET"])
+    @cloud_login_required(api=True)
+    def api_cloud_billing_upgrade_quote():
+        auth_session = get_valid_cloud_session()
+        assert auth_session is not None
+        user_id = auth_session["user"]["id"]
+        allowed, retry_after = _check_rate_limit(
+            "billing_upgrade_quote", limit=20, window_seconds=60, subject=user_id
+        )
+        if not allowed:
+            return (
+                jsonify({"error": "Too many requests."}),
+                429,
+                {"Retry-After": str(retry_after)},
+            )
+        try:
+            entitlement, catalog = _resolve_account_entitlements(
+                auth_session["access_token"], user_id
+            )
+            return jsonify(build_upgrade_quote(entitlement, catalog)), 200
+        except SupabaseError as exc:
+            return jsonify({"error": exc.message}), exc.status_code
 
     @bp.route("/api/cloud/billing/preview-change", methods=["POST"])
     @cloud_login_required(api=True)
@@ -1704,8 +1903,8 @@ def create_cloud_blueprint() -> Blueprint:
                 bucket_seconds = tr["bucket_seconds"]
                 chart_limit = tr["query_limit"]
             else:
-                tr = resolve_time_range("1h", retention_days=retention_days)
-                since_iso = None
+                tr = resolve_time_range("retention", retention_days=retention_days)
+                since_iso = tr["since_iso"]
                 bucket_seconds = 60
                 chart_limit = max(page_size, 120)
 

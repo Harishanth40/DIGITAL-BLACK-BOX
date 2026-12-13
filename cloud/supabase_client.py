@@ -310,6 +310,16 @@ class SupabaseClient:
             return True
         return False
 
+    @staticmethod
+    def _is_missing_column_error(exc: SupabaseError) -> bool:
+        code = str(exc.error_code or "").upper()
+        msg = str(exc.message or "").lower()
+        if code in ("42703", "PGRST204"):
+            return True
+        if exc.status_code == 400 and "column" in msg and "does not exist" in msg:
+            return True
+        return False
+
     def list_subscription_plans(self, access_token: str) -> List[Dict[str, Any]]:
         query = urllib.parse.urlencode(
             {
@@ -332,25 +342,41 @@ class SupabaseClient:
     def get_user_subscription(
         self, access_token: str, user_id: str
     ) -> Optional[Dict[str, Any]]:
-        query = urllib.parse.urlencode(
-            {
-                "owner_id": f"eq.{user_id}",
-                "select": "owner_id,plan_code,status,beta_grandfathered,billing_provider,current_period_start,current_period_end,cancel_at_period_end,downgrade_target_plan_code,created_at,updated_at",
-                "limit": "1",
-            }
+        phase6c_select = (
+            "owner_id,plan_code,status,beta_grandfathered,billing_provider,"
+            "provider_status,current_period_start,current_period_end,next_billing_at,"
+            "canceled_at,cancel_at_period_end,downgrade_target_plan_code,renewal_count,"
+            "payment_retry_url,last_failure_code,last_failure_reason,"
+            "superseded_cancel_status,last_reconciled_at,created_at,updated_at"
         )
-        url = f"{self.config.supabase_url}/rest/v1/user_subscriptions?{query}"
-        try:
-            _, _, rows = self._request_json(
-                "GET", url, headers=self._auth_headers(access_token)
+        legacy_select = (
+            "owner_id,plan_code,status,beta_grandfathered,billing_provider,"
+            "current_period_start,current_period_end,cancel_at_period_end,"
+            "downgrade_target_plan_code,created_at,updated_at"
+        )
+        for select_cols in (phase6c_select, legacy_select):
+            query = urllib.parse.urlencode(
+                {
+                    "owner_id": f"eq.{user_id}",
+                    "select": select_cols,
+                    "limit": "1",
+                }
             )
-            if isinstance(rows, list) and rows:
-                return rows[0]
-            return None
-        except SupabaseError as exc:
-            if self._is_missing_phase6a_table_error(exc):
+            url = f"{self.config.supabase_url}/rest/v1/user_subscriptions?{query}"
+            try:
+                _, _, rows = self._request_json(
+                    "GET", url, headers=self._auth_headers(access_token)
+                )
+                if isinstance(rows, list) and rows:
+                    return rows[0]
                 return None
-            raise
+            except SupabaseError as exc:
+                if select_cols == phase6c_select and self._is_missing_column_error(exc):
+                    continue
+                if self._is_missing_phase6a_table_error(exc):
+                    return None
+                raise
+        return None
 
     def get_entitlement_override(
         self, access_token: str, user_id: str
@@ -401,16 +427,59 @@ class SupabaseClient:
     ) -> List[Dict[str, Any]]:
         """
         Read-only RLS-scoped customer payment history (`payment_transactions`).
-        Falls back to `[]` ONLY if Phase 6B table is not yet deployed (`42P01`/`PGRST205`).
+        Falls back gracefully on pre-0004 columns (`42703`) or pre-6B table (`42P01`/`PGRST205`).
+        """
+        phase6c_select = (
+            "id,owner_id,plan_code,billing_provider,is_test_mode,transaction_kind,"
+            "provider_plan_id,provider_subscription_id,provider_invoice_id,provider_payment_id,"
+            "billing_period_start,billing_period_end,invoice_short_url,"
+            "amount_minor,currency_code,status,signature_verified,provider_status_verified,"
+            "failure_code,failure_reason,created_at,updated_at"
+        )
+        legacy_select = (
+            "id,owner_id,plan_code,billing_provider,is_test_mode,"
+            "provider_plan_id,provider_subscription_id,provider_invoice_id,provider_payment_id,"
+            "amount_minor,currency_code,status,signature_verified,provider_status_verified,"
+            "failure_code,failure_reason,created_at,updated_at"
+        )
+        lim = str(max(1, min(100, int(limit))))
+        for select_cols in (phase6c_select, legacy_select):
+            query = urllib.parse.urlencode(
+                {
+                    "select": select_cols,
+                    "order": "created_at.desc",
+                    "limit": lim,
+                }
+            )
+            url = f"{self.config.supabase_url}/rest/v1/payment_transactions?{query}"
+            try:
+                _, _, rows = self._request_json(
+                    "GET", url, headers=self._auth_headers(access_token)
+                )
+                return rows if isinstance(rows, list) else []
+            except SupabaseError as exc:
+                if select_cols == phase6c_select and self._is_missing_column_error(exc):
+                    continue
+                if self._is_missing_phase6a_table_error(exc):
+                    return []
+                raise
+        return []
+
+    def list_billing_notifications(
+        self, access_token: str, limit: int = 20
+    ) -> List[Dict[str, Any]]:
+        """
+        Read-only RLS-scoped customer in-app billing notifications (`billing_notifications`).
+        Falls back to `[]` ONLY if Phase 6C table is not yet deployed (`42P01`/`PGRST205`).
         """
         query = urllib.parse.urlencode(
             {
-                "select": "id,owner_id,plan_code,billing_provider,is_test_mode,provider_plan_id,provider_subscription_id,provider_invoice_id,provider_payment_id,amount_minor,currency_code,status,signature_verified,provider_status_verified,failure_code,failure_reason,created_at,updated_at",
+                "select": "id,owner_id,event_key,category,severity,title,message,action_url,read_at,created_at",
                 "order": "created_at.desc",
-                "limit": str(max(1, min(100, int(limit)))),
+                "limit": str(max(1, min(50, int(limit)))),
             }
         )
-        url = f"{self.config.supabase_url}/rest/v1/payment_transactions?{query}"
+        url = f"{self.config.supabase_url}/rest/v1/billing_notifications?{query}"
         try:
             _, _, rows = self._request_json(
                 "GET", url, headers=self._auth_headers(access_token)
@@ -420,6 +489,29 @@ class SupabaseClient:
             if self._is_missing_phase6a_table_error(exc):
                 return []
             raise
+
+    def mark_billing_notification_read(
+        self, access_token: str, notification_id: str, read_at_iso: str
+    ) -> Optional[Dict[str, Any]]:
+        """Marks customer's own notification read_at via column-scoped RLS UPDATE."""
+        query = urllib.parse.urlencode(
+            {
+                "id": f"eq.{notification_id}",
+                "select": "id,read_at",
+            }
+        )
+        url = f"{self.config.supabase_url}/rest/v1/billing_notifications?{query}"
+        _, _, rows = self._request_json(
+            "PATCH",
+            url,
+            payload={"read_at": read_at_iso},
+            headers=self._auth_headers(
+                access_token, {"Prefer": "return=representation"}
+            ),
+        )
+        if isinstance(rows, list) and rows:
+            return rows[0]
+        return None
 
     def update_profile_display_name(
         self, access_token: str, user_id: str, display_name: str
@@ -883,6 +975,49 @@ class SupabaseClient:
                 "error_code": str(error_code or "CHECKOUT_PAYMENT_FAILED").strip()[:80],
                 "error_description": str(error_description or "").strip()[:300],
             },
+            headers=self._auth_headers(access_token),
+        )
+        return data if isinstance(data, dict) else {}
+
+    def cancel_razorpay_subscription(
+        self,
+        access_token: str,
+        *,
+        confirm_cancel: bool = True,
+        reason: str = "",
+    ) -> Dict[str, Any]:
+        _, _, data = self._request_json(
+            "POST",
+            self.config.billing_lifecycle_endpoint,
+            payload={
+                "action": "cancel_subscription",
+                "confirm_cancel": bool(confirm_cancel),
+                "reason": str(reason or "").strip()[:200],
+            },
+            headers=self._auth_headers(access_token),
+        )
+        return data if isinstance(data, dict) else {}
+
+    def reconcile_razorpay_subscription(
+        self,
+        access_token: str,
+    ) -> Dict[str, Any]:
+        _, _, data = self._request_json(
+            "POST",
+            self.config.billing_lifecycle_endpoint,
+            payload={"action": "reconcile_subscription"},
+            headers=self._auth_headers(access_token),
+        )
+        return data if isinstance(data, dict) else {}
+
+    def get_razorpay_upgrade_quote(
+        self,
+        access_token: str,
+    ) -> Dict[str, Any]:
+        _, _, data = self._request_json(
+            "POST",
+            self.config.billing_lifecycle_endpoint,
+            payload={"action": "upgrade_quote"},
             headers=self._auth_headers(access_token),
         )
         return data if isinstance(data, dict) else {}
