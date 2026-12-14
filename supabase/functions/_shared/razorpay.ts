@@ -640,8 +640,8 @@ export async function verifyCapturedSubscriptionChargeWithRazorpay(
   if (payStatus !== "captured") {
     return {
       ok: false,
-      retryable: false,
-      status: 402,
+      retryable: payStatus === "authorized",
+      status: payStatus === "authorized" ? 503 : 402,
       errorCode: "PAYMENT_NOT_CAPTURED",
       error: `Payment status is '${payStatus || "unknown"}'; only verified 'captured' payments can activate paid plans.`,
       paymentStatus: payStatus,
@@ -652,8 +652,8 @@ export async function verifyCapturedSubscriptionChargeWithRazorpay(
   if (subStatus !== "active" && !(Boolean(allowCompletedSubscription) && subStatus === "completed")) {
     return {
       ok: false,
-      retryable: false,
-      status: 402,
+      retryable: subStatus === "created" || subStatus === "authenticated",
+      status: subStatus === "created" || subStatus === "authenticated" ? 503 : 402,
       errorCode: "SUBSCRIPTION_NOT_ACTIVE",
       error: `Subscription status is '${subStatus || "unknown"}'; mandate authentication alone does not activate paid plans.`,
       paymentStatus: payStatus,
@@ -674,6 +674,17 @@ export async function verifyCapturedSubscriptionChargeWithRazorpay(
     };
   }
 
+  // Never activate a charge the provider already reports as refunded.
+  if (Number(payData.amount_refunded ?? 0) !== 0 ||
+      String(payData.refund_status || "").trim() !== "") {
+    return {
+      ok: false, retryable: false, status: 402,
+      errorCode: "PAYMENT_ALREADY_REFUNDED",
+      error: "Refunded payment cannot activate a paid plan.",
+      paymentStatus: payStatus, subscriptionStatus: subStatus,
+    };
+  }
+
   // Require a valid Razorpay invoice binding payment -> subscription
   if (payInvoiceId && cleanHintInv && payInvoiceId !== cleanHintInv) {
     return {
@@ -690,8 +701,8 @@ export async function verifyCapturedSubscriptionChargeWithRazorpay(
   if (!isValidRazorpayInvoiceId(invoiceId)) {
     return {
       ok: false,
-      retryable: false,
-      status: 402,
+      retryable: !invoiceId,
+      status: !invoiceId ? 503 : 402,
       errorCode: "INVOICE_REQUIRED_FOR_ACTIVATION",
       error: "Captured payment is not bound to a valid Razorpay subscription invoice.",
       paymentStatus: payStatus,
@@ -727,6 +738,28 @@ export async function verifyCapturedSubscriptionChargeWithRazorpay(
   const invPayId = String(invData.payment_id || "").trim();
   const invCurrency = String(invData.currency || "").trim().toUpperCase();
   const invAmountPaid = Number(invData.amount_paid ?? invData.amount);
+
+  // A valid matching invoice can be visible before Razorpay marks it paid.
+  // Retry only a plausible intermediate state, never an identity or price mismatch.
+  if (
+    String(invData.id || "").trim() === invoiceId &&
+    invSubId === subscriptionId &&
+    (!invPayId || invPayId === paymentId) &&
+    invCurrency === "INR" &&
+    Number(invData.amount) === expectedAmountMinor &&
+    (invStatus === "issued" || invStatus === "partially_paid")
+  ) {
+    return {
+      ok: false,
+      retryable: true,
+      status: 503,
+      errorCode: "INVOICE_PAYMENT_PENDING",
+      error: "Matching subscription invoice is not yet paid; retry verification.",
+      paymentStatus: payStatus,
+      subscriptionStatus: subStatus,
+      invoiceStatus: invStatus,
+    };
+  }
 
   if (
     String(invData.id || "").trim() !== invoiceId ||

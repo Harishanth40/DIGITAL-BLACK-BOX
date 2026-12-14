@@ -22,6 +22,7 @@ import {
   epochSecondsToIsoOrNull,
   fetchRazorpaySubscriptionAndInvoices,
   isValidRazorpayInvoiceId,
+  isValidHexSha256,
   isValidRazorpayPaymentId,
   isValidRazorpayPlanId,
   isValidRazorpaySubscriptionId,
@@ -257,6 +258,107 @@ Deno.serve(async (req: Request) => {
     if (subRow.billing_provider === "RAZORPAY" && subRow.is_test_subscription !== envCheck.isTestMode) {
       return jsonResponse({ error: "Subscription billing mode mismatch.", error_code: "SUBSCRIPTION_ENVIRONMENT_MISMATCH" }, 409);
     }
+    // Recover a first purchase for a FREE account, before an external subscription is bound.
+    // No browser-supplied IDs, no synthetic webhook signatures, and no new provider charge.
+    // Leave ambiguous/multiple checkouts and paid-plan upgrades for separate recovery.
+    if (subRow.plan_code === "FREE" && subRow.status === "ACTIVE" &&
+        !subRow.beta_grandfathered && !subRow.external_subscription_id) {
+      const { data: pendingRows, error: pendingErr } = await admin
+        .from("payment_transactions")
+        .select("id, plan_code, provider_plan_id, provider_subscription_id, amount_minor, currency_code, created_at")
+        .eq("owner_id", userId)
+        .eq("billing_provider", "RAZORPAY")
+        .eq("is_test_mode", envCheck.isTestMode)
+        .in("status", ["CREATED", "PENDING", "AUTHENTICATED"])
+        .is("provider_payment_id", null)
+        .order("created_at", { ascending: false })
+        .limit(2);
+      if (pendingErr) return jsonResponse({ error: "Pending checkout lookup failed." }, 503);
+      if (pendingRows && pendingRows.length > 1) {
+        return jsonResponse({ error: "Multiple pending checkouts require review.", error_code: "AMBIGUOUS_PENDING_CHECKOUT" }, 409);
+      }
+      const pending = pendingRows?.[0];
+      if (pending) {
+        const pendingSubId = String(pending.provider_subscription_id || "");
+        const pendingPlan = String(pending.plan_code || "");
+        if (!isValidRazorpaySubscriptionId(pendingSubId) || !["PRO", "BUSINESS"].includes(pendingPlan)) {
+          return jsonResponse({ error: "Checkout is not yet ready for recovery.", error_code: "PENDING_CHECKOUT_NOT_READY" }, 409);
+        }
+        const { data: pendingPlanRow, error: pendingPlanErr } = await admin
+          .from("subscription_plans")
+          .select("plan_code, price_monthly_minor, razorpay_test_plan_id, razorpay_live_plan_id")
+          .eq("plan_code", pendingPlan).eq("is_active", true).maybeSingle();
+        if (pendingPlanErr) return jsonResponse({ error: "Billing plan lookup failed." }, 503);
+        const expectedPlan = pendingPlanRow ? resolveRazorpayPlanIdForMode(
+          pendingPlan, envCheck.mode, pendingPlanRow.razorpay_test_plan_id, pendingPlanRow.razorpay_live_plan_id,
+        ) : "";
+        const dbPlan = envCheck.isTestMode ? pendingPlanRow?.razorpay_test_plan_id : pendingPlanRow?.razorpay_live_plan_id;
+        const expectedAmount = Number(pendingPlanRow?.price_monthly_minor);
+        if (!isValidRazorpayPlanId(expectedPlan) || expectedPlan !== dbPlan ||
+            pending.provider_plan_id !== expectedPlan || !Number.isInteger(expectedAmount) ||
+            expectedAmount <= 0 || Number(pending.amount_minor) !== expectedAmount || pending.currency_code !== "INR") {
+          return jsonResponse({ error: "Pending checkout plan or price mismatch.", error_code: "PENDING_CHECKOUT_PLAN_MISMATCH" }, 409);
+        }
+        // Use an existing authenticated charge event as signature evidence; don't trust client data.
+        const { data: events, error: eventErr } = await admin.from("billing_webhook_events")
+          .select("provider_event_id, provider_payment_id, provider_invoice_id, payload_sha256")
+          .eq("owner_id", userId).eq("provider", "RAZORPAY")
+          .eq("provider_subscription_id", pendingSubId).eq("signature_verified", true)
+          .in("event_type", ["subscription.charged", "payment.captured", "invoice.paid"])
+          .order("event_created_at", { ascending: false }).limit(10);
+        if (eventErr) return jsonResponse({ error: "Signed charge evidence lookup failed." }, 503);
+        const evidence = (events || []).filter((e) =>
+          isValidRazorpayPaymentId(String(e.provider_payment_id || "")) &&
+          isValidRazorpayInvoiceId(String(e.provider_invoice_id || "")) &&
+          isValidHexSha256(String(e.payload_sha256 || "")));
+        const distinctCharges = new Set(evidence.map((e) => `${e.provider_payment_id}|${e.provider_invoice_id}`));
+        if (distinctCharges.size !== 1) {
+          return jsonResponse({ error: "Missing or ambiguous signed charge evidence; no plan activated.", error_code: "PENDING_CHECKOUT_EVIDENCE_REQUIRED" }, 409);
+        }
+        const event = evidence[0];
+        const charge = await verifyCapturedSubscriptionChargeWithRazorpay(keyCheck.keyId, razorpayKeySecret, {
+          paymentId: String(event.provider_payment_id), subscriptionId: pendingSubId,
+          invoiceIdHint: String(event.provider_invoice_id), expectedPlanId: expectedPlan,
+          expectedAmountMinor: expectedAmount, expectedOwnerId: userId,
+          expectedPlanCode: pendingPlan, expectedMode: envCheck.mode,
+        });
+        if (!charge.ok) return jsonResponse({ error: charge.error, error_code: charge.errorCode, retryable: charge.retryable }, charge.status);
+        if (charge.paidCount !== 1 || !charge.currentStartIso || !charge.currentEndIso ||
+            !charge.paymentCreatedAtIso || Date.parse(charge.currentEndIso) <= Date.now() ||
+            Date.parse(charge.currentStartIso) > Date.now() ||
+            Date.parse(charge.paymentCreatedAtIso) < Math.floor(Date.parse(pending.created_at) / 1000) * 1000) {
+          return jsonResponse({ error: "Initial payment or current billing period requires review.", error_code: "PENDING_CHECKOUT_PERIOD_MISMATCH" }, 409);
+        }
+        // Atomic, service-role-only existing RPC retains replay and stale-event protection.
+        const { data: recovered, error: recoveryErr } = await admin.rpc("apply_razorpay_verified_charge_v2", {
+          p_owner_id: userId, p_plan_code: pendingPlan, p_provider_plan_id: charge.planId,
+          p_provider_subscription_id: charge.subscriptionId, p_provider_invoice_id: charge.invoiceId,
+          p_provider_payment_id: charge.paymentId, p_amount_minor: charge.amountMinor, p_currency_code: "INR",
+          p_signature_verified: true, p_provider_status_verified: true,
+          p_current_period_start: charge.currentStartIso, p_current_period_end: charge.currentEndIso,
+          p_next_billing_at: charge.nextBillingAtIso, p_provider_status: charge.subscriptionStatus.toUpperCase(),
+          p_invoice_short_url: charge.invoiceShortUrl, p_event_created_at: charge.paymentCreatedAtIso,
+          p_actor_type: "SYSTEM", p_actor_id: "billing-reconcile-initial",
+          p_metadata: { billing_mode: envCheck.mode, reconciled_missed_webhook: true,
+            signed_provider_event_id: event.provider_event_id, paid_count: charge.paidCount, method: charge.method },
+        });
+        if (recoveryErr || !Array.isArray(recovered) || recovered.length !== 1) {
+          return jsonResponse({ error: "Verified initial payment could not be persisted.", error_code: "PAYMENT_RECOVERY_FAILED", retryable: true }, 503);
+        }
+        const row = recovered[0];
+        // Confirm actual entitlement, not merely that a ledger row was returned.
+        const { data: active, error: activeErr } = await admin.from("user_subscriptions")
+          .select("plan_code,status,external_subscription_id,is_test_subscription")
+          .eq("owner_id", userId).maybeSingle();
+        if (activeErr) return jsonResponse({ error: "Recovered subscription lookup failed." }, 503);
+        if (!active || active.external_subscription_id !== pendingSubId || active.plan_code !== pendingPlan ||
+            active.status !== "ACTIVE" || active.is_test_subscription !== envCheck.isTestMode) {
+          return jsonResponse({ error: "Charge recorded but entitlement not activated; review required.", error_code: "PAYMENT_RECOVERY_REVIEW" }, 409);
+        }
+        return jsonResponse({ reconciled: true, actions_taken: [row.already_processed ? "initial_payment_already_processed" : "recovered_initial_paid_invoice"], subscription: active }, 200);
+      }
+    }
+
     // 2A. Retry any pending superseded-subscription cancellation (prevents double billing after 5xx!)
     const supId = String(subRow.superseded_subscription_id || "").trim();
     if (

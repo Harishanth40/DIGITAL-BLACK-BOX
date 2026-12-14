@@ -441,13 +441,14 @@ Deno.serve(async (req: Request) => {
       providerSubscriptionId &&
       providerPaymentId
     ) {
-      const { data: planRow } = await admin
+      const { data: planRow, error: planErr } = await admin
         .from("subscription_plans")
         .select("plan_code, price_monthly_minor, razorpay_test_plan_id, razorpay_live_plan_id, is_active")
         .eq("plan_code", planCodeResolved)
         .eq("is_active", true)
         .maybeSingle();
 
+      if (planErr) return jsonResponse({ error: "Billing plan lookup failed.", retryable: true }, 503);
       const expectedRzpPlanId = planRow
         ? resolveRazorpayPlanIdForMode(
             planCodeResolved,
@@ -486,6 +487,7 @@ Deno.serve(async (req: Request) => {
               503,
             );
           }
+          console.warn("Razorpay charge verification rejected", { eventType, code: chargeCheck.errorCode });
           extraMetadata.verification_rejected_code = chargeCheck.errorCode;
           extraMetadata.verification_rejected_reason = chargeCheck.error.slice(0, 200);
           providerStatusVerified = false;
