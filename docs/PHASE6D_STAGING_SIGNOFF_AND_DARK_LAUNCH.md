@@ -35,7 +35,7 @@ Verified on branch `phase6d-production-launch` (hardening baseline commit `f5c36
   - **Local PostgreSQL 19.0 (`PGlite`)**: All 6 dispute lifecycle states (`OPEN`, `UNDER_REVIEW`, `ACTION_REQUIRED`, `WON`, `LOST`, `CLOSED`), monotonic terminal `WON`/`LOST` protection, Historical Payment Guard, non-destructive `FREE` / `BETA_GRANDFATHERED` downgrade on `LOST`, late recurring charge rejection, and zero data deletion.
   - **Deno & Node Security Suites**: `X-Razorpay-Signature` HMAC verification, `verifyRazorpayDisputeWithApi`, cross-mode blocking, and `cancelVerifiedSuperseded` cancellation guard.
   - **Hosted Staging Deployment**: `public.payment_disputes` (`ENABLE + FORCE RLS`, own-row `SELECT` for `authenticated`, zero `anon` privileges, no `DELETE`/`TRUNCATE` for `service_role`), `apply_razorpay_dispute_event` RPC, and all 6 `payment.dispute.*` webhook events subscribed in Razorpay Test Mode.
-- **Operational Mitigation**: Dispute revocation reuses the exact signature verification, mode isolation, advisory locking, Historical Payment Guard, and `cancelVerifiedSuperseded` pipeline verified live on staging for refunds and cancellations. Operators must inspect `payment_webhook_events` and `payment_disputes` on the first real dispute (or request a Razorpay Support sandbox dispute fixture if needed).
+- **Operational Mitigation**: Dispute revocation reuses the exact signature verification, mode isolation, advisory locking, Historical Payment Guard, and `cancelVerifiedSuperseded` pipeline verified live on staging for refunds and cancellations. Operators must inspect `billing_webhook_events` and `payment_disputes` on the first real dispute (or request a Razorpay Support sandbox dispute fixture if needed).
 
 ---
 

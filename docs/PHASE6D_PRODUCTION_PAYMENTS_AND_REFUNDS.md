@@ -181,7 +181,7 @@ Recorded against branch `phase6d-production-launch` (base commit `1876c7e`, late
   - Therefore, a live Razorpay-originated `payment.dispute.*` webhook delivery + live `GET /v1/disputes/:id` round-trip has **not** been executed against Razorpay's hosted Test Mode sandbox.
 - **Operational Mitigation**:
   - Dispute processing shares the exact same signature verification, environment/mode-isolation guard, advisory locking, Historical Payment Guard, non-destructive downgrade, and `cancelVerifiedSuperseded` path that was verified live on staging for refunds and cancellations.
-  - Operators must inspect `payment_webhook_events` and `payment_disputes` on the first real dispute (or if Razorpay Support provisions a sandbox dispute fixture), with `emergency_checkout_kill_switch` and Razorpay Dashboard reconciliation available as immediate fallbacks.
+  - Operators must inspect `billing_webhook_events` and `payment_disputes` on the first real dispute (or if Razorpay Support provisions a sandbox dispute fixture), with `emergency_checkout_kill_switch` and Razorpay Dashboard reconciliation available as immediate fallbacks.
 
 ---
 
