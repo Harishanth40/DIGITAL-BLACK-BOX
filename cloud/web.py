@@ -299,6 +299,10 @@ def create_cloud_blueprint() -> Blueprint:
     def public_terms_page():
         return render_template("public_terms.html", active_public_nav="terms")
 
+    @bp.route("/refund-policy", methods=["GET"])
+    def public_refund_policy_page():
+        return render_template("public_refund_policy.html", active_public_nav="refund_policy")
+
     @bp.route("/pricing", methods=["GET"])
     def public_pricing_page():
         catalog = load_plan_catalog()

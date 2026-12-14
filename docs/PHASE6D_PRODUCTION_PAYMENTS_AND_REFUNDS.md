@@ -129,11 +129,147 @@ In Razorpay Dashboard (**Test Mode** -> Webhooks), enable:
 
 ## Phase 6D Security Hardening Addendum
 
-- Apply migrations 0008 through 0015 in order.
-- Migration 0008 alone is insufficient for deployment.
-- Financial foreign keys use RESTRICT to prevent cascading deletion.
-- Account deletion requires a separate retention and privacy workflow.
-- Configure actual Razorpay test plan IDs in staging only.
-- Keep live payment activation disabled until production approval.
+- Apply migrations `202612120008` through `202612120015` in order (on a fresh Phase 6A production database, apply `202612120001` through `202612120015` sequentially).
+- Migration `0008` alone is insufficient for deployment.
+- Financial foreign keys use `ON DELETE RESTRICT` to prevent cascading deletion.
+- Account deletion requires a separate retention and privacy workflow for paid accounts.
+- Configure actual Razorpay test plan IDs in staging only (`razorpay_live_plan_id` remains `NULL` until live launch approval).
+- Keep live payment activation (`allow_live_mode_activation = FALSE`, `RAZORPAY_LIVE_MODE_ENABLED = false`) and public signup (`PUBLIC_SIGNUP_ENABLED = false`) disabled until explicit production approval.
 - Local regression results do not replace hosted RLS and provider tests.
 - External provider operations and database updates are not atomic.
+
+---
+
+## 6. Completed Staging Verification Evidence (`dxmzehfxadzetlhwidoc`)
+
+Recorded against branch `phase6d-production-launch` (base commit `1876c7e`, latest pushed hardening commit `f5c36c8`, plus draft legal page updates staged for review). All live tests were strictly confined to staging project **`dxmzehfxadzetlhwidoc`** and Razorpay **Test Mode (`rzp_test_*`)**; production (`rvsehwtcjzdokivkwzti`) remained completely untouched.
+
+### 6.1 Offline, Unit & Local PostgreSQL 19 Automated Verification
+| Suite | Scope | Result |
+| :--- | :--- | :--- |
+| Python Regression Suite (`unittest`) | Phases 1–6D, public/private isolation, CSRF, CSP, checkout, refunds, disputes, legal drafts (default env & `APP_MODE=cloud_public; FORCE_HTTPS=1`) | **PASS (122/122)** |
+| Deno Type Check (`deno check`) | All 11 Edge Function `.ts` modules & shared helpers | **PASS (11/11)** |
+| Deno Security Unit Tests (`deno test`) | `test_phase6d_billing_guard.test.ts` + `test_phase6d_charge_retry.test.ts` | **PASS (26/26)** |
+| Node.js Verification (`node --test`) | `test_edge_keys_and_razorpay.test.ts` + `test_phase6d_frontend_checkout.mjs` | **PASS (27/27)** |
+| Local PostgreSQL 19.0 (`PGlite` WASM) | Full schema `0001`–`0015` (`6/6`), Phase 6D refund/dispute/mode-isolation (`11/11`), Phase 6C lifecycle simulation (`14/14`), staging closure SQL wrappers & `0013`–`0015` parity (`4/4`, `12/12` + `6/6`) | **PASS (35/35)** |
+| Closure & Recovery Runner Tests | `test_closure_runner_offline.py` (`6/6`) + `test_recover_partial_refund_offline.py` (`6/6`) | **PASS (12/12)** |
+
+### 6.2 Hosted Staging Verification (`dxmzehfxadzetlhwidoc` + Razorpay Test Mode)
+| Verification Item | Exact Evidence & Outcome | Status |
+| :--- | :--- | :--- |
+| **PostgreSQL Backup & Restore** | Logical backup taken and local restore inspected prior to staging migrations | **PASS** |
+| **Staging Migrations (`0008`–`0015`)** | Applied atomically via single-transaction staging-guarded wrapper `staging_phase6d_migrations_0009_0015.sql` on top of `0008`; `billing_runtime_config = (staging, test=true, live=false, kill_switch=false)`; **all 12 parity checks including all 6 checks for `0013`–`0015` (`MIG_0013A`–`MIG_0013D`, `MIG_0014`, `MIG_0015`) confirmed PASS on hosted `dxmzehfxadzetlhwidoc`** | **PASS (12/12)** |
+| **Edge Function Redeployment** | `billing-checkout`, `billing-lifecycle`, and `razorpay-webhook` deployed to `dxmzehfxadzetlhwidoc` with `--no-verify-jwt`; opaque `sb_secret_` (`phase6b_staging`) & ECC P-256 JWT auth verified | **PASS** |
+| **Razorpay Test Webhook Config** | Updated to **20 active events** including `refund.created`, `refund.processed`, `refund.failed`, `payment.refunded`, and all 6 `payment.dispute.*` events | **PASS** |
+| **Local Staging Flask Server (5055)** | Verified `/cloud/billing` reachability, test-mode-only config, live payments OFF, public signup OFF | **PASS** |
+| **Checkout, Activation & Reconciliation** | `paytest-staging-c@example.com` activated `PRO / ACTIVE` via Razorpay Test Mode (`pay_UBbPIq6WHYkJsx`, `29900` paise INR); Razorpay reconciliation confirmed `ACTIVE`; zero duplicate payment IDs | **PASS** |
+| **Emergency Checkout Kill Switch** | Confirmed `service_role` is strictly `SELECT`-only on `billing_runtime_config` (`PATCH` rejected with HTTP `403`). Operator toggled `emergency_checkout_kill_switch = TRUE` via staging-guarded SQL Editor: DB `assert_billing_runtime_mode('NEW_CHECKOUT','test')` raised `BILLING_CHECKOUT_PAUSED`, `billing-checkout` failed closed (`HTTP 503`), `LIFECYCLE` / `reconcile_subscription` remained operational (`HTTP 200`). Restored cleanly to `FALSE` and re-verified `NEW_CHECKOUT` (`HTTP 200`) | **PASS** |
+| **Partial Refund & Authoritative API Recovery** | Pre-webhook partial test refund `rfnd_UBr9Jttpb2kxQM` (`10000` paise on `pay_UBbPIq6WHYkJsx`) recovered via GET-only Razorpay Test API verification + existing `public.apply_razorpay_refund_event` RPC + idempotency replay: `payment_refunds` = 1 row `PROCESSED`, `payment_transactions` = `PARTIALLY_REFUNDED` (`10000` paise), `PRO` remained `ACTIVE`, zero duplicate refund or audit entries | **PASS** |
+| **Remaining Full Refund, Live Webhook & Auto-Cancellation** | Remaining ₹199 (`19900` paise) refunded in Razorpay Test Mode -> live `refund.processed` webhook transitioned `pay_UBbPIq6WHYkJsx` to `REFUNDED` (`29900` paise cumulative, zero double-counting), non-destructively moved account to `FREE / EXPIRED`, automatically canceled the Razorpay test subscription, and preserved all devices & financial audit logs | **PASS** |
+| **Staging Cleanup & Account Restoration** | Executed staging-guarded `staging_phase6d_cleanup.sql`: all 3 staging accounts restored (`beta-staging-a@example.com` = `PRO / BETA_GRANDFATHERED`, `free-staging-b@example.com` = `FREE / ACTIVE`, `paytest-staging-c@example.com` = `FREE / ACTIVE`), zero active test subscriptions remaining, zero deletions of financial audit records | **PASS** |
+
+---
+
+## 7. Hosted Dispute Verification Limitations (Accurate Disclosure)
+
+- **Verified End-to-End Locally (PostgreSQL 19 + Deno/Node/Python)**:
+  - All 6 dispute states (`OPEN`, `UNDER_REVIEW`, `ACTION_REQUIRED`, `WON`, `LOST`, `CLOSED`), monotonic terminal protection, Historical Payment Guard, non-destructive revocation on `LOST`, `BETA_GRANDFATHERED` PRO preservation, late recurring charge blocking, and `cancelVerifiedSuperseded` queueing are verified on real PostgreSQL 19.0 and Edge Function unit tests.
+  - All 6 `payment.dispute.*` webhook events are subscribed in Razorpay Test Mode, and `public.payment_disputes` (with `ENABLE + FORCE RLS` and least-privilege grants) plus `apply_razorpay_dispute_event` are deployed on staging `dxmzehfxadzetlhwidoc`.
+- **Hosted Sandbox Limitation**:
+  - Razorpay's standard Test Mode does **not** provide a self-service API or Dashboard action to create synthetic dispute objects (`disp_*`) against test payments.
+  - Because `razorpay-webhook/index.ts` intentionally refuses unverified payloads and independently queries `GET https://api.razorpay.com/v1/disputes/:id`, locally forged dispute webhooks fail closed at Razorpay API verification by design.
+  - Therefore, a live Razorpay-originated `payment.dispute.*` webhook delivery + live `GET /v1/disputes/:id` round-trip has **not** been executed against Razorpay's hosted Test Mode sandbox.
+- **Operational Mitigation**:
+  - Dispute processing shares the exact same signature verification, environment/mode-isolation guard, advisory locking, Historical Payment Guard, non-destructive downgrade, and `cancelVerifiedSuperseded` path that was verified live on staging for refunds and cancellations.
+  - Operators must inspect `payment_webhook_events` and `payment_disputes` on the first real dispute (or if Razorpay Support provisions a sandbox dispute fixture), with `emergency_checkout_kill_switch` and Razorpay Dashboard reconciliation available as immediate fallbacks.
+
+---
+
+## 8. Migration Parity Confirmation (`0013`–`0015`) — HOSTED CONFIRMED (6/6 PASS)
+
+Migrations `0009` through `0015` were bundled verbatim inside the single-transaction script `staging_phase6d_migrations_0009_0015.sql` (`BEGIN; ... COMMIT;`), and all **6** read-only parity checks (`staging_phase6d_parity_0013_0015.sql`) returned **`PASS`** directly on hosted staging project `dxmzehfxadzetlhwidoc`:
+- **`MIG_0013A_FINALIZE_CHECKOUT_MODE_ISOLATION` — PASS**: `finalize_razorpay_checkout_slot` enforces payment & subscription mode isolation.
+- **`MIG_0013B_SCHEDULE_CANCEL_MODE_ISOLATION` — PASS**: `schedule_razorpay_subscription_cancellation` enforces `SUBSCRIPTION_ENVIRONMENT_MISMATCH`.
+- **`MIG_0013C_SYNC_SNAPSHOT_MODE_ISOLATION` — PASS**: `sync_razorpay_subscription_snapshot` enforces `billing_provider` & mode isolation.
+- **`MIG_0013D_MARK_SUPERSEDED_MODE_VERIFICATION` — PASS**: `mark_superseded_subscription_canceled` verifies historical & current mode isolation.
+- **`MIG_0014_EXPIRY_RPC_SECURITY` — PASS**: `expire_overdue_subscriptions(UUID)` revoked from `PUBLIC`/`anon`/`authenticated`; `service_role`-only `EXECUTE`.
+- **`MIG_0015_EXPIRY_MODE_ISOLATION` — PASS**: `expire_overdue_subscriptions(UUID)` validates `billing_runtime_config.environment_name` (`INVALID_BILLING_ENVIRONMENT`) and filters `us.is_test_subscription = v_expiry_is_test`.
+
+Full sign-off record, production dark-launch sequence, and rollback procedures are documented in `docs/PHASE6D_STAGING_SIGNOFF_AND_DARK_LAUNCH.md`.
+
+---
+
+## 9. Production Dark-Launch Deployment Plan (`rvsehwtcjzdokivkwzti` + Render)
+
+> **STRICT DARK-LAUNCH INVARIANT**: Production dark-launch deploys the hardened Phase 6B–6D schema, Edge Functions, and Flask code **with real payments DISABLED (`allow_live_mode_activation=FALSE`, `RAZORPAY_LIVE_MODE_ENABLED=false`, `RAZORPAY_TEST_MODE_ENABLED=false`) and public signup DISABLED (`PUBLIC_SIGNUP_ENABLED=false`)**. No live Razorpay credentials or live plan IDs are activated during dark launch.
+
+### Phase 0 — Pre-Flight & Mandatory Backup (Zero Mutations)
+1. **Confirm Git & Code Readiness**: Merge verified `phase6d-production-launch` (including finalized legal pages if ready, or keep `DRAFT` banners clearly shown while `PUBLIC_SIGNUP_ENABLED=false`) into the Render deployment branch (`saas-v1`) only after operator approval and a clean secret scan.
+2. **Capture Full Production Database Backup (`rvsehwtcjzdokivkwzti`)**:
+   - Export logical schema + data dumps (`npx supabase db dump --db-url $env:PROD_DB_URL ...`) into an encrypted offline backup folder outside the repository.
+   - Verify restore of the production backup into an isolated local PostgreSQL instance before running any DDL.
+   - Record baseline production row counts (`profiles`, `devices`, `device_credentials`, `telemetry_batches`, `incidents`, `incident_events`, `incident_snapshots`, `user_subscriptions`, `subscription_audit_logs`).
+
+### Phase 1 — Atomic Production Database Migration (`202612120001`–`202612120015`)
+1. Production currently runs Phase 2 (`202612100001`–`0002`) + Phase 6A (`202612110001`–`0002`).
+2. Prepare a production-guarded single-transaction SQL wrapper applying **`202612120001` through `202612120015` in exact numerical order** followed by `NOTIFY pgrst, 'reload schema';`.
+   - Guard checks that `public.subscription_plans` exists and aborts if any `staging` marker exists.
+   - Verify the exact wrapper against a restored local copy of production first.
+3. Run read-only post-migration verification on `rvsehwtcjzdokivkwzti`:
+   - `billing_runtime_config`: `environment_name = 'production'`, `allow_test_mode_activation = FALSE`, `allow_live_mode_activation = FALSE`, `emergency_checkout_kill_switch = FALSE`.
+   - `subscription_plans`: `razorpay_test_plan_id IS NULL` and `razorpay_live_plan_id IS NULL`.
+   - All `0008`–`0015` parity checks (`MIG_0008` through `MIG_0015`, including `MIG_0013A`–`MIG_0013D`, `ON DELETE RESTRICT`, `FORCE RLS`, and `service_role`-only grants on `billing_runtime_config` (`SELECT`), `expire_overdue_subscriptions`, `verify_and_activate_razorpay_payment`, `sanitize_razorpay_hosted_url`).
+   - 100% of pre-existing baseline rows (`profiles`, `devices`, `Primary-Laptop`, `BETA_GRANDFATHERED` subscriptions, `incidents`, `incident_snapshots`) unchanged.
+
+### Phase 2 — Supabase Edge Functions Rollout (`rvsehwtcjzdokivkwzti`)
+1. Verify production Edge Function secrets BEFORE deploying:
+   - `BILLING_ENVIRONMENT=production`
+   - `RAZORPAY_TEST_MODE_ENABLED=false` (or unset)
+   - `RAZORPAY_LIVE_MODE_ENABLED=false` (or unset)
+   - `BILLING_EMERGENCY_KILL_SWITCH=false`
+   - Confirm **zero** `rzp_test_*` keys exist in production secrets; do **not** configure `rzp_live_*` yet during dark launch.
+2. Deploy Edge Functions with `--no-verify-jwt` (matching `supabase/config.toml`; user JWTs are verified directly against Supabase Auth inside `_shared/supabase.ts`, supporting both legacy HS256 and ECC P-256):
+   - Core fleet functions first (verify `Primary-Laptop` ingestion immediately after):
+     `ingest-telemetry`, `pair-device`, `device-manage`
+   - Dark-launched billing functions (fail-closed `503 LIVE_PAYMENTS_DISABLED`):
+     `billing-checkout`, `billing-lifecycle`, `razorpay-webhook`
+
+### Phase 3 — Render Web Application Deployment (`digital-black-box-cloud`)
+1. Confirm Render environment variables match `render.yaml` dark-launch defaults:
+   - `APP_MODE=cloud_public`, `PUBLIC_SIGNUP_ENABLED=false`, `BILLING_ENFORCEMENT_MODE=beta_grandfather`
+   - `BILLING_ENVIRONMENT=production`, `RAZORPAY_TEST_MODE_ENABLED=false`, `RAZORPAY_LIVE_MODE_ENABLED=false`, `BILLING_EMERGENCY_KILL_SWITCH=false`
+   - `FORCE_HTTPS=1`, `TRUST_PROXY_COUNT=1`, `APP_RATE_LIMIT_ENABLED=1`, `FLASK_DEBUG=0`, `BLACKBOX_CLOUD_SYNC_ENABLED=0`
+   - Existing `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `APP_BASE_URL`, and `FLASK_SECRET_KEY` untouched.
+2. Trigger **Manual Deploy** in Render Dashboard (`autoDeploy` remains `false`).
+
+### Phase 4 — Read-Only Dark-Launch Verification Smoke Tests
+1. `GET /healthz` -> HTTP `200`, `{"status":"ok","mode":"cloud_public"}`.
+2. `GET /auth/register` -> Closed Beta notice; `POST /auth/register` -> rejected (`403`).
+3. `GET /pricing`, `/privacy`, `/terms`, `/refund-policy` -> render cleanly with dark forensic theme and strict `'self'` CSP (zero `checkout.razorpay.com` script tags when payments are disabled).
+4. Existing beta account login -> `/cloud`, `/cloud/devices` (`Primary-Laptop` syncing), `/cloud/monitoring`, `/cloud/incidents` (Time Machine + PDF/JSON reports), and `/cloud/billing` (`PRO / BETA_GRANDFATHERED`, live payments disabled, checkout blocked fail-closed).
+5. Direct probe of `POST /functions/v1/billing-checkout` and `POST /functions/v1/razorpay-webhook` -> confirm fail-closed rejection (`503 LIVE_PAYMENTS_DISABLED` / `401` or `503`), zero test-mode activation possible.
+6. Confirm Windows Agent `v2.1.1` on `Primary-Laptop` continues syncing telemetry without restart or re-pairing.
+
+### Phase 5 — Non-Destructive Dark-Launch Rollback Procedure
+1. **Render**: Instant Dashboard rollback to prior Phase 6A deploy (`PUBLIC_SIGNUP_ENABLED=false`).
+2. **Edge Functions**: Re-deploy prior Phase 6A commit (`4457c4c`) for `device-manage`, `pair-device`, `ingest-telemetry`; keep billing functions disabled (`RAZORPAY_LIVE_MODE_ENABLED=false`) or undeploy them.
+3. **Database**: Because dark-launch migrations `202612120001`–`0015` are additive and backward-compatible with Phase 6A (`allow_live_mode_activation=FALSE`, `allow_test_mode_activation=FALSE`), an emergency web/Edge rollback requires **no destructive SQL rollback**. Only if a full schema revert is ever required, restore from the verified Phase 0 backup during a scheduled maintenance window.
+
+---
+
+## 10. Remaining Legal Information Required From Operator
+
+Before removing `DRAFT` banners, opening `PUBLIC_SIGNUP_ENABLED=true`, or enabling live Razorpay payments, provide the following items to complete `templates/public_privacy.html`, `templates/public_terms.html`, and `templates/public_refund_policy.html`:
+
+1. **Merchant / Service Operator / Data Controller Legal Name** (Individual proprietor or registered company name — Privacy §1, Terms §1, Refund §1).
+2. **Registered Business Address & Country** (Privacy §1, Refund §1).
+3. **Privacy, Support & Legal Contact Email** (Privacy §1 & §7, Terms §1 & §9).
+4. **Security & Abuse Contact Email** (Privacy §1 — may be the same monitored inbox or a dedicated `security@` alias).
+5. **Billing & Refund Support Email** (Refund §1, §5, §6).
+6. **Grievance / Escalation Officer Name & Email** (Refund §1 — required for India e-commerce / Razorpay live KYC compliance).
+7. **Governing Law & Jurisdiction / Venue** (Terms §1 — e.g., Laws of India, courts of `[City, State]`).
+8. **Approved Refund Eligibility Window** (Refund §1 — e.g., 7 days from initial charge, or operator-selected policy).
+9. **Confirmed Bank / Card Refund Settlement Timeline** (Refund §5 — confirm standard Razorpay `5–7 business days` settlement wording).
+10. **Effective Date** (Privacy §1, Terms §1, Refund §1).
+11. **Counsel-Approved Warranty Disclaimer, Liability Cap & Indemnification Clauses** (Terms §10).
+12. **Razorpay Live KYC Alignment (Operational)**: Confirmation of merchant entity display name and GST status (GSTIN if applicable, or unregistered below-threshold confirmation) matching Razorpay Live account onboarding.

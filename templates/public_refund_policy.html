@@ -1,0 +1,100 @@
+{% extends "public_base.html" %}
+{% set page_title = 'Refund & Cancellation Policy (Draft)' %}
+
+{% block public_content %}
+<section class="pub-section">
+    <div class="pub-container">
+        <div class="pub-section-head">
+            <div class="pub-section-kicker">// BILLING GOVERNANCE &amp; CONSUMER DISCLOSURES</div>
+            <h1>Refund &amp; Cancellation Policy (Draft)</h1>
+            <p>Status: <strong>DRAFT</strong> — Aligned with Digital Black Box v{{ app_version }} Razorpay subscription lifecycle and refund/dispute architecture. Operator billing details and legal review pending prior to live payment launch.</p>
+        </div>
+
+        <div class="legal-draft-banner" role="note">
+            <strong>DRAFT DOCUMENT — FOR OPERATOR &amp; LEGAL REVIEW BEFORE LIVE PAYMENT LAUNCH:</strong>
+            This draft accurately reflects how Digital Black Box handles INR monthly subscriptions, cancellations,
+            partial refunds, full refunds, chargeback disputes, and non-destructive data preservation. Complete all
+            bracketed operator fields and obtain legal review before enabling live Razorpay payments.
+        </div>
+
+        <article class="legal-doc">
+            <section>
+                <h2>1. Operator Billing &amp; Refund Contact Details (Pending Completion)</h2>
+                <ul>
+                    <li><strong>Merchant / Service Operator Name:</strong> <code>[OPERATOR OR LEGAL ENTITY NAME — TO BE COMPLETED BEFORE LAUNCH]</code></li>
+                    <li><strong>Registered Business Address:</strong> <code>[COUNTRY / BUSINESS ADDRESS — TO BE COMPLETED BEFORE LAUNCH]</code></li>
+                    <li><strong>Billing &amp; Refund Support Email:</strong> <code>[BILLING / REFUND SUPPORT EMAIL — TO BE COMPLETED BEFORE LAUNCH]</code></li>
+                    <li><strong>Grievance / Escalation Contact:</strong> <code>[GRIEVANCE CONTACT NAME &amp; EMAIL — TO BE COMPLETED BEFORE LAUNCH]</code></li>
+                    <li><strong>Refund Request Window:</strong> <code>[REFUND ELIGIBILITY WINDOW, e.g., 7 DAYS FROM INITIAL CHARGE — TO BE APPROVED BY OPERATOR]</code></li>
+                    <li><strong>Effective Date:</strong> <code>[EFFECTIVE DATE — TO BE COMPLETED UPON APPROVAL]</code></li>
+                </ul>
+            </section>
+
+            <section>
+                <h2>2. Subscription Plans &amp; Payment Processing</h2>
+                <ul>
+                    <li><strong>Available Tiers:</strong> Free (₹0/month), Pro (₹299/month INR), and Business (₹999/month INR). Paid plans are billed monthly in Indian Rupees (INR) when live billing is enabled.</li>
+                    <li><strong>Authorized Payment Processor:</strong> Subscription checkout, recurring mandates, invoices, refunds, and chargebacks are processed securely via <strong>Razorpay Standard Checkout</strong>. Digital Black Box never collects, processes, or stores card numbers, CVV codes, UPI PINs, or banking passwords.</li>
+                    <li><strong>Verified Activation Only:</strong> Paid entitlements activate strictly after server-side cryptographic signature verification and Razorpay confirmation of a captured payment and paid invoice.</li>
+                </ul>
+            </section>
+
+            <section>
+                <h2>3. Subscription Cancellation &amp; End-of-Period Access</h2>
+                <ul>
+                    <li><strong>Self-Service Cancellation:</strong> Subscribers may cancel automatic renewal at any time from <em>Billing &amp; Plan</em> inside the Cloud Console (explicit confirmation required).</li>
+                    <li><strong>Access Retained Through Paid Period:</strong> Canceling stops future recurring charges while keeping full paid plan features active until the end of the already-paid billing cycle.</li>
+                    <li><strong>Non-Destructive Downgrade:</strong> When a canceled or expired billing period ends, your account transitions to the Free tier (or restores complimentary <code>BETA_GRANDFATHERED</code> Pro access where applicable). Existing paired devices, telemetry history, and incident snapshots are <strong>never silently deleted</strong>; if active devices exceed the target plan quota, new enrollments pause until you revoke excess devices or re-subscribe.</li>
+                </ul>
+            </section>
+
+            <section>
+                <h2>4. Plan Upgrades (PRO to BUSINESS)</h2>
+                <p>
+                    Upgrading from Pro to Business charges the full Business monthly price immediately upon verified
+                    payment capture and starts a fresh monthly Business cycle (no partial-month proration credit). To
+                    prevent duplicate recurring charges, your prior Pro Razorpay subscription is canceled automatically
+                    only after the Business payment is verified. If an upgrade payment fails, your existing active Pro
+                    subscription remains untouched.
+                </p>
+            </section>
+
+            <section>
+                <h2>5. Refund Requests, Partial Refunds &amp; Full Refunds</h2>
+                <ul>
+                    <li><strong>How to Request a Refund:</strong> Email <code>[BILLING / REFUND SUPPORT EMAIL — TO BE COMPLETED BEFORE LAUNCH]</code> from your registered account email with your Razorpay Payment ID or Invoice ID and reason for the request.</li>
+                    <li><strong>Processing Timelines:</strong> Approved refunds are issued to the original payment method through Razorpay. Settlement to your bank or card issuer typically takes <code>[5–7 BUSINESS DAYS — CONFIRM WITH RAZORPAY SETTLEMENT TERMS]</code> after processing.</li>
+                    <li><strong>Pending or Failed Refunds:</strong> A refund in <code>PENDING</code> or <code>FAILED</code> state does not alter your active subscription entitlements.</li>
+                    <li><strong>Partial Refunds:</strong> A verified partial refund is recorded against your payment ledger and <strong>does not</strong> revoke your active subscription for the current billing period.</li>
+                    <li><strong>Full Refunds:</strong> When a verified full refund (or cumulative partial refunds totaling 100% of the current cycle's payment) is processed, the associated paid subscription period is revoked non-destructively (transitioning to Free, or restoring complimentary <code>BETA_GRANDFATHERED</code> Pro access), future recurring Razorpay charges on that subscription are automatically canceled, and all existing customer devices, telemetry, and incident snapshots remain preserved.</li>
+                    <li><strong>Historical Payments:</strong> Refunding a prior historical billing cycle never revokes a separate newer active subscription or newer paid renewal cycle.</li>
+                </ul>
+            </section>
+
+            <section>
+                <h2>6. Chargebacks &amp; Payment Disputes</h2>
+                <p>
+                    If you notice an unrecognized charge, please contact <code>[BILLING / REFUND SUPPORT EMAIL — TO BE COMPLETED BEFORE LAUNCH]</code>
+                    first so we can resolve it promptly. When a bank or payment network raises a formal dispute through
+                    Razorpay, your account records the dispute status (<code>OPEN</code>, <code>UNDER_REVIEW</code>,
+                    <code>ACTION_REQUIRED</code>, <code>WON</code>, <code>LOST</code>, or <code>CLOSED</code>).
+                    Active paid access is preserved while a dispute is under review. If a dispute is resolved as
+                    <code>WON</code>, the transaction status is restored; if resolved as <code>LOST</code> on the
+                    current active subscription cycle, the paid entitlement is revoked non-destructively and future
+                    recurring billing is stopped while preserving your historical monitoring data.
+                </p>
+            </section>
+
+            <section>
+                <h2>7. Financial Audit Record Retention</h2>
+                <p>
+                    Transaction, refund, dispute, and subscription audit records (<code>payment_transactions</code>,
+                    <code>payment_refunds</code>, <code>payment_disputes</code>, and <code>subscription_audit_logs</code>)
+                    are retained for accounting, reconciliation, fraud prevention, and statutory tax compliance and are
+                    protected against accidental deletion.
+                </p>
+            </section>
+        </article>
+    </div>
+</section>
+{% endblock %}

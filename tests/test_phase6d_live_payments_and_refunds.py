@@ -781,6 +781,36 @@ class TestPhase6DLivePaymentsAndRefunds(unittest.TestCase):
         self.assertNotIn("agent_src/cloud/payments.py", bundled)
         self.assertFalse(any("razorpay" in name.lower() for name in bundled))
 
+    def test_legal_pages_refund_policy_razorpay_and_restrict_disclosures(self):
+        app, _ = self._make_app(billing_environment="production", live_enabled=False)
+        c = app.test_client()
+
+        for route in ("/privacy", "/terms", "/refund-policy"):
+            res = c.get(route, base_url="https://blackbox.example.com")
+            self.assertEqual(res.status_code, 200, f"{route} must return 200")
+            self.assertNotIn("checkout.razorpay.com", res.headers.get("Content-Security-Policy", ""))
+            self.assertIn("payment=()", res.headers.get("Permissions-Policy", ""))
+
+        refund_html = c.get("/refund-policy", base_url="https://blackbox.example.com").get_data(as_text=True)
+        self.assertIn("Refund &amp; Cancellation Policy (Draft)", refund_html)
+        self.assertIn("Razorpay Standard Checkout", refund_html)
+        self.assertIn("Partial Refunds", refund_html)
+        self.assertIn("Full Refunds", refund_html)
+        self.assertIn("Chargebacks &amp; Payment Disputes", refund_html)
+        self.assertIn("BETA_GRANDFATHERED", refund_html)
+        self.assertIn("TO BE COMPLETED BEFORE LAUNCH", refund_html)
+        for fabricated_corp in ("Inc.", "LLC", "Pvt. Ltd.", "CIN:", "EIN:"):
+            self.assertNotIn(fabricated_corp, refund_html)
+
+        privacy_html = c.get("/privacy", base_url="https://blackbox.example.com").get_data(as_text=True)
+        self.assertIn("Razorpay", privacy_html)
+        self.assertIn("ON DELETE RESTRICT", privacy_html)
+        self.assertIn('href="/refund-policy"', privacy_html)
+
+        terms_html = c.get("/terms", base_url="https://blackbox.example.com").get_data(as_text=True)
+        self.assertIn("Subscription Billing, Auto-Renewal, Cancellation, Refunds &amp; Disputes", terms_html)
+        self.assertIn('href="/refund-policy"', terms_html)
+
 
 if __name__ == "__main__":
     unittest.main()

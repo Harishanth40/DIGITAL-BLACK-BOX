@@ -85,7 +85,16 @@
             </section>
 
             <section>
-                <h2>7. Service Availability &amp; Free-Tier Operational Constraints</h2>
+                <h2>7. Subscription Billing, Auto-Renewal, Cancellation, Refunds &amp; Disputes</h2>
+                <ul>
+                    <li><strong>Plans &amp; Recurring INR Billing:</strong> Paid plans (Pro and Business) are billed monthly in Indian Rupees (INR) through Razorpay Standard Checkout when paid billing is active. Paid entitlements activate strictly after server-side signature verification and confirmed payment capture.</li>
+                    <li><strong>Cancellation &amp; Non-Destructive Downgrade:</strong> You may cancel automatic renewal at any time from the Cloud Console; paid access continues through the end of the already-paid cycle, after which your account transitions to Free (or restores complimentary <code>BETA_GRANDFATHERED</code> Pro access) without silently deleting existing devices, telemetry, or incident snapshots.</li>
+                    <li><strong>Upgrades, Refunds &amp; Disputes:</strong> Plan upgrades take effect immediately upon verified capture without partial-month proration, and prior subscriptions are canceled automatically only after the upgrade payment succeeds. Partial refunds do not revoke active access; full refunds and lost chargeback disputes on the active cycle revoke the paid entitlement non-destructively and halt future recurring billing. Full details are set out in our <a href="/refund-policy">Refund &amp; Cancellation Policy (Draft)</a>.</li>
+                </ul>
+            </section>
+
+            <section>
+                <h2>8. Service Availability &amp; Free-Tier Operational Constraints</h2>
                 <p>
                     During free-tier or preview operation, the public web console is provided on a best-effort basis
                     without uptime guarantees or paid SLA commitments and may experience cold-start delays, storage
@@ -95,18 +104,20 @@
             </section>
 
             <section>
-                <h2>8. Termination, Retention &amp; Account Deletion</h2>
+                <h2>9. Termination, Retention &amp; Account Deletion</h2>
                 <p>
-                    You may stop using the service at any time by revoking paired devices in the Cloud Console,
-                    triggering retention cleanup in <em>Settings &amp; Storage</em>, and uninstalling the Windows agent
-                    locally (<code>uninstall_agent.ps1 -PurgeData</code>). Full cloud account deletion is currently
-                    processed upon verified request to <code>[SUPPORT / LEGAL EMAIL — TO BE COMPLETED BEFORE LAUNCH]</code>
-                    until self-service account deletion is enabled.
+                    You may stop using the service at any time by canceling any active paid subscription, revoking
+                    paired devices in the Cloud Console, triggering retention cleanup in <em>Settings &amp; Storage</em>,
+                    and uninstalling the Windows agent locally (<code>uninstall_agent.ps1 -PurgeData</code>). Full
+                    cloud account deletion is currently processed upon verified request to
+                    <code>[SUPPORT / LEGAL EMAIL — TO BE COMPLETED BEFORE LAUNCH]</code> until self-service deletion
+                    is enabled; financial audit records for paid accounts are retained as required by law and protected
+                    by <code>ON DELETE RESTRICT</code> constraints.
                 </p>
             </section>
 
             <section>
-                <h2>9. Disclaimers &amp; Limitation of Liability (Draft — Legal Counsel Required)</h2>
+                <h2>10. Disclaimers &amp; Limitation of Liability (Draft — Legal Counsel Required)</h2>
                 <p>
                     <code>[STANDARD WARRANTY DISCLAIMER, LIABILITY CAP, AND INDEMNIFICATION CLAUSES TO BE DRAFTED AND APPROVED BY QUALIFIED LEGAL COUNSEL BEFORE PUBLIC LAUNCH.]</code>
                 </p>
